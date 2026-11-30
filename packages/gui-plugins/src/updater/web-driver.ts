@@ -27,9 +27,11 @@ export type WebUpdateReport =
 export type WebUpdaterOptions = {
   /** The version of this web build. */
   readonly version?: string
+  /** App base URL, used to match health reports to the controlling worker's scope. */
+  readonly base?: string
   /** Resolve the authenticated version reader for the worker scope once the app's server is available. */
   readonly serverVersion?: (scope: string) => ((signal: AbortSignal) => Promise<string | undefined>) | undefined
-  /** Flush pending writes before a service worker takeover reloads the page. */
+  /** Flush pending writes before the updater reloads the page. */
   readonly beforeReload?: () => Promise<void>
   /** The state changed. */
   readonly changed: (state: WebUpdateState) => void
@@ -52,6 +54,7 @@ export function startWebUpdater(options: WebUpdaterOptions) {
   const channel = container && "BroadcastChannel" in window ? new BroadcastChannel(RESET_CHANNEL) : undefined
 
   const current: Current = { state: initialWebUpdate, timers: {} }
+  let scopeChannel: BroadcastChannel | undefined
 
   const queue: WebUpdateEvent[] = []
 
@@ -93,15 +96,46 @@ export function startWebUpdater(options: WebUpdaterOptions) {
 
     if (effect.type === "report") return options.report(effect)
 
-    if (effect.type === "reload") {
-      if (!options.beforeReload) return reload()
+    if (effect.type === "reset" && effect.scope === "worker") {
+      if (current.registration) return void reset(scopeChannel, current.registration)
+
+      return
+    }
+
+    if (effect.type === "reload" || effect.type === "reset") {
+      const leave = () => (effect.type === "reset" ? void reset(channel) : reload())
+
+      if (!options.beforeReload) return leave()
 
       return void options.beforeReload().then(() => {
-        if (current.state.status === "reloading") reload()
+        if (current.state.status === "reloading") leave()
       })
     }
 
-    if (effect.type === "reset") return void reset(channel)
+    if (effect.type === "check-server-page") {
+      // Workbox handles GET requests. HEAD checks the current page on the network without fetching it twice.
+      return void Promise.try(async () => {
+        await options.beforeReload?.()
+
+        if (!("fallback" in current.state) || current.state.fallback !== "checking") return false
+
+        const controller = new AbortController()
+        const timer = setTimeout(() => controller.abort(), APPLY_TIMEOUT_MS)
+
+        const response = await fetch(location.href, {
+          method: "HEAD",
+          headers: { accept: "text/html" },
+          cache: "no-store",
+          redirect: "error",
+          signal: controller.signal,
+        }).finally(() => clearTimeout(timer))
+
+        return response.ok && /^text\/html\b/i.test(response.headers.get("content-type") ?? "")
+      }).then(
+        (available) => dispatch({ type: "server.page.checked", available }),
+        () => dispatch({ type: "server.page.checked", available: false }),
+      )
+    }
 
     const registration = current.registration
 
@@ -228,6 +262,13 @@ export function startWebUpdater(options: WebUpdaterOptions) {
 
       current.registration = registration
 
+      if (channel) {
+        const scoped = new BroadcastChannel(`${RESET_CHANNEL}:${registration.scope}`)
+        scopeChannel = scoped
+        listen(scoped, "message", () => dispatch({ type: "reset.elsewhere" }))
+        cleanup.push(() => scoped.close())
+      }
+
       if (recover) {
         const timer = setTimeout(() => dispatch({ type: "recovery.timeout" }), CHECK_TIMEOUT_MS)
         cleanup.push(() => clearTimeout(timer))
@@ -267,6 +308,14 @@ export function startWebUpdater(options: WebUpdaterOptions) {
     check: () => check(true),
     /** Recheck when the app's authenticated server connection becomes available. */
     checkAutomatically: () => check(false),
+    /** Report a settled health check for the server supplying the Web app. */
+    connectionChecked(unreachable: boolean) {
+      if (!recover) return
+
+      void container?.ready.then((registration) => {
+        if (registration.scope.replace(/\/$/, "") === options.base) dispatch({ type: "server.checked", unreachable })
+      })
+    },
     /** Moves every window to the downloaded build. */
     apply: () => dispatch({ type: "apply.requested" }),
     /** Drops the saved copy of the app and loads the server's current build. */
@@ -314,11 +363,13 @@ function reload() {
   location.reload()
 }
 
-// Every window of this origin loses the saved app. The others reload only once it is gone, so they load the server's
-// build instead of the old files a lazy import would now miss.
-async function reset(channel: BroadcastChannel | undefined) {
-  const registrations = await navigator.serviceWorker.getRegistrations().catch(() => [])
-  const names = "caches" in window ? await caches.keys().catch(() => []) : []
+// Tell the affected windows once the saved copy is gone, so they load the server's build before another lazy import.
+async function reset(channel: BroadcastChannel | undefined, worker?: ServiceWorkerRegistration) {
+  const registrations = worker ? [worker] : await navigator.serviceWorker.getRegistrations().catch(() => [])
+
+  // Workbox's default precache name includes the exact registration scope.
+  const names =
+    "caches" in window ? (worker ? [`workbox-precache-v2-${worker.scope}`] : await caches.keys().catch(() => [])) : []
 
   await Promise.allSettled([
     ...registrations.map((registration) => registration.unregister()),

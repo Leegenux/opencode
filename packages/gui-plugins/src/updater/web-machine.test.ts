@@ -292,4 +292,42 @@ describe("web update machine", () => {
     expect(result.state.status).toBe("ready")
     expect(result.effects).toEqual([{ type: "announce" }])
   })
+
+  test("an expired refresh ignores a late page probe", () => {
+    const result = replay([
+      { type: "registered", worker: "none", recover: true },
+      { type: "server.checked", unreachable: true },
+      { type: "server.checked", unreachable: true },
+      { type: "recovery.timeout" },
+      { type: "server.page.checked", available: true },
+    ])
+
+    expect(result.state.status).toBe("idle")
+    expect(result.effects).toEqual([{ type: "check-server-page" }])
+  })
+
+  test("a successful startup health check keeps later connection failures from resetting the page", () => {
+    const result = replay([
+      { type: "registered", worker: "none", recover: true },
+      { type: "server.checked", unreachable: false },
+      { type: "server.checked", unreachable: true },
+    ])
+
+    expect(result.state.status).toBe("idle")
+    expect(result.effects).toEqual([])
+  })
+
+  test("a successful takeover wins over the network page, with a fresh probe after a takeover timeout", () => {
+    const applying = [
+      { type: "registered", worker: "waiting", recover: true },
+      { ...auto(0), verifyVersion: true },
+      { type: "server.checked", unreachable: true },
+      { type: "version.settled", attempt: 1, changed: true },
+      { type: "server.page.checked", available: true },
+    ] as const
+
+    expect(replay(applying).state.status).toBe("applying")
+    expect(replay([...applying, { type: "controller.changed" }]).effects.at(-1)).toEqual({ type: "reload" })
+    expect(replay([...applying, { type: "apply.timeout" }]).effects.at(-1)).toEqual({ type: "check-server-page" })
+  })
 })

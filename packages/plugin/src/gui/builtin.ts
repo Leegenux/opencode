@@ -413,6 +413,13 @@ export interface BuiltinContext extends Context {
   readonly layout: BuiltinLayout
   /** Stores whose older homes may be parts of shared app keys. */
   readonly storage: BuiltinStorage
+  /**
+   * Whether the app has found the listed server unreachable. Returns `undefined` before its first result or when
+   * unlisted, and `false` if the server answered or the app is signed out of it.
+   *
+   * @param id - The host key of the server, such as its HTTP base URL.
+   */
+  serverUnreachable(id: string): boolean | undefined
 }
 
 /**
