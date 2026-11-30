@@ -17,7 +17,10 @@ const updaterDriver = fileURLToPath(
 
 type Site = {
   url: string
-  deploy: (fault?: "failed" | "html" | "corrupt" | "mixed-html" | "blocked", serverVersion?: string | null) => void
+  deploy: (
+    fault?: "failed" | "html" | "corrupt" | "mixed-html" | "blocked" | "offline",
+    serverVersion?: string | null,
+  ) => void
   deployLatest: () => void
   legacy: () => void
   requests: string[]
@@ -48,13 +51,14 @@ const fixture = test.extend<{ site: Site }, { builds: Record<string, Record<stri
               if (location.search.includes("updater")) import(${JSON.stringify(updaterDriver)}).then(({ startWebUpdater }) => {
                const state = Object.assign(document.createElement("p"), { ariaLabel: "Update state" });
                const announced = Object.assign(document.createElement("p"), { ariaLabel: "Update offered" });
-               const params = new URLSearchParams(location.search);
-               const draft = document.querySelector("textarea");
+                const params = new URLSearchParams(location.search);
+                const draft = document.querySelector("textarea");
                const saving = params.has("save-draft") ? Promise.withResolvers() : undefined;
                if (saving) draft.value = sessionStorage.getItem("draft") ?? "";
                let connected = !params.has("wait-for-connection");
-               const updater = startWebUpdater({
-                 version: "${version}",
+                const updater = startWebUpdater({
+                  version: "${version}",
+                  base: location.origin,
                  beforeReload: saving && (() => saving.promise.then(() => sessionStorage.setItem("draft", draft.value))),
                  serverVersion: (scope) => connected && params.has("version-sync") ? async (signal) => {
                    const response = await fetch(new URL("api/info", scope), { signal });
@@ -65,10 +69,20 @@ const fixture = test.extend<{ site: Site }, { builds: Record<string, Record<stri
                 announce: () => (announced.textContent = "yes"),
                 report: () => {},
               });
-               state.textContent = updater.state().status;
-               const action = (name, run) => Object.assign(document.createElement("button"), { textContent: name, onclick: run });
-               document.body.append(state, announced, action("Check for updates", updater.check), action("Update now", updater.apply), action("Reload from server", updater.reset));
-               if (!connected) document.body.append(action("Connect", () => { connected = true; updater.checkAutomatically() }));
+                state.textContent = updater.state().status;
+                const action = (name, run) => Object.assign(document.createElement("button"), { textContent: name, onclick: run });
+                document.body.append(state, announced, action("Check for updates", updater.check), action("Update now", updater.apply), action("Reload from server", updater.reset));
+                if (params.has("check-connection")) {
+                  const health = Object.assign(document.createElement("p"), { ariaLabel: "Server connection" });
+                  const probe = async () => {
+                    const response = await fetch("/api/info", { headers: { "x-fixture-build": "${version}" } });
+                    health.textContent = response.ok ? "Connected" : "Can't reach this server";
+                    updater.connectionChecked(response.status === 503);
+                  };
+                  document.body.append(health, action("Check connection", probe));
+                  void probe();
+                }
+                if (!connected) document.body.append(action("Connect", () => { connected = true; updater.checkAutomatically() }));
                if (saving) document.body.append(action("Finish saving", saving.resolve));
              });`,
               "lazy.js": `export async function load() { return (await import("./nested.js")).value }`,
@@ -126,11 +140,23 @@ const fixture = test.extend<{ site: Site }, { builds: Record<string, Record<stri
       requests.push(path)
       response.setHeader("cache-control", "no-store")
 
+      if (state.fault === "offline") return void response.writeHead(503).end()
+
       if (path === "/observer.html")
         return void response.writeHead(200, { "content-type": "text/html" }).end("<title>Worker observer</title>")
 
+      if (path === "/other/sw.js")
+        return void response.writeHead(200, { "content-type": "text/javascript" }).end(`
+          self.addEventListener("install", event => event.waitUntil(
+            caches.open("workbox-precache-v2-" + self.registration.scope)
+          ));
+        `)
+
       if (path === "/api/info") {
         if (state.serverVersion === null) return void response.writeHead(401).end()
+
+        if (request.headers["x-fixture-build"] && request.headers["x-fixture-build"] !== state.version)
+          return void response.writeHead(503).end()
 
         return void response.writeHead(200, { "content-type": "application/json" }).end(
           JSON.stringify({
@@ -518,6 +544,75 @@ fixture("a server update offers a reload without refreshing a tab in the backgro
   await expect(page.getByLabel("Update offered")).toHaveText("yes")
   await expect(page.getByRole("heading")).toHaveText("old")
   expect(site.requests).not.toContain("/api/info")
+})
+
+fixture(
+  "a browser refresh reloads from the server when the cached build cannot connect",
+  async ({ page, context, site }) => {
+    const url = `${site.url}/workspace/recover?updater&check-connection&save-draft`
+    await install(page, url)
+    await expect(page.getByLabel("Server connection")).toHaveText("Connected")
+    const otherScope = await page.evaluate(async () => (await navigator.serviceWorker.register("/other/sw.js")).scope)
+    const otherCache = `workbox-precache-v2-${otherScope}`
+    await expect.poll(() => page.evaluate(() => caches.keys())).toContain(otherCache)
+    const second = await context.newPage()
+    await second.goto(`${site.url}/?updater`)
+    await expect(second.getByLabel("Update state")).toHaveText("idle")
+
+    site.deploy("failed", "new")
+    await page.getByRole("button", { name: "Check connection" }).click()
+    await expect(page.getByLabel("Server connection")).toHaveText("Can't reach this server")
+    await expect(page.getByRole("heading")).toHaveText("old")
+    expect(site.requests.filter((path) => path === "/workspace/recover")).toHaveLength(1)
+
+    await page.reload()
+    await expect(page.getByLabel("Server connection")).toHaveText("Can't reach this server")
+    await expect(page.getByRole("heading")).toHaveText("old")
+
+    await page.getByLabel("Draft").fill("An unsent prompt")
+    await page.getByRole("button", { name: "Finish saving" }).click()
+    await expect(page.getByRole("heading")).toHaveText("new")
+    await expect(page.getByLabel("Server connection")).toHaveText("Connected")
+    await expect(page.getByLabel("Draft")).toHaveValue("An unsent prompt")
+    await expect(page).toHaveURL(url)
+    await expect(second.getByRole("heading")).toHaveText("new")
+    expect(await page.evaluate(() => caches.keys())).toEqual([otherCache])
+    expect(
+      await page.evaluate(async () => (await navigator.serviceWorker.getRegistrations()).map((item) => item.scope)),
+    ).toEqual([otherScope])
+  },
+)
+
+fixture("a browser refresh keeps its offline copy when the server cannot serve the page", async ({ page, site }) => {
+  const url = `${site.url}/workspace/offline?updater&check-connection`
+  await install(page, url)
+  await expect(page.getByLabel("Server connection")).toHaveText("Connected")
+  site.deploy("offline")
+  const probe = page.waitForResponse((response) => response.url() === url && response.request().method() === "HEAD")
+
+  await page.reload()
+  expect((await probe).status()).toBe(503)
+  await expect(page.getByLabel("Server connection")).toHaveText("Can't reach this server")
+  await page.getByRole("button", { name: "Load lazy" }).click()
+  await expect(page.getByRole("status")).toHaveText("old nested lazy loaded")
+  expect(await page.evaluate(() => navigator.serviceWorker.controller?.state)).toBe("activated")
+})
+
+fixture("a browser refresh keeps its offline copy if the server goes down while saving", async ({ page, site }) => {
+  const url = `${site.url}/workspace/saving?updater&check-connection&save-draft`
+  await install(page, url)
+  await expect(page.getByLabel("Server connection")).toHaveText("Connected")
+  site.deploy("failed")
+
+  await page.reload()
+  await expect(page.getByLabel("Server connection")).toHaveText("Can't reach this server")
+  site.deploy("offline")
+  const probe = page.waitForResponse((response) => response.url() === url && response.request().method() === "HEAD")
+  await page.getByRole("button", { name: "Finish saving" }).click()
+
+  expect((await probe).status()).toBe(503)
+  await page.getByRole("button", { name: "Load lazy" }).click()
+  await expect(page.getByRole("status")).toHaveText("old nested lazy loaded")
 })
 
 fixture(

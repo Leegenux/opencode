@@ -12,19 +12,21 @@ type Offer = { toast?: number }
 
 /**
  * Updates for the web app and installed web app (PWA). A browser refresh can apply a waiting build after confirming a
- * server version change. The user can also apply it from the toast, titlebar or Settings, which offers a full reload
- * from the server for a saved copy that will not update.
+ * server version change, or reload from the server if the cached app cannot connect. The toast, titlebar and Settings
+ * also offer manual updates.
  */
 export function webUpdates(ctx: SetupContext<typeof definition>) {
   const [state, setState] = createSignal<WebUpdateState>(initialWebUpdate)
   // The one "update ready" toast on screen, replaced when it is offered again.
   const offer: Offer = {}
-  const base = new URL(import.meta.env.BASE_URL, location.origin).href.replace(/\/$/, "")
+  const base = new URL(import.meta.env.BASE_URL ?? "/", location.origin).href.replace(/\/$/, "")
   const servingServer = () => ctx.servers.get(base)
+  const app = builtinContext(ctx)
 
   const updater = startWebUpdater({
     version: ctx.app.version,
-    beforeReload: builtinContext(ctx).storage.flushWrites,
+    base,
+    beforeReload: app.storage.flushWrites,
     serverVersion(scope) {
       // A saved connection to another service on this origin can't update this web app.
       if (scope.replace(/\/$/, "") !== base) return
@@ -68,6 +70,14 @@ export function webUpdates(ctx: SetupContext<typeof definition>) {
   onCleanup(updater.dispose)
 
   createKeyed(() => servingServer()?.client, updater.checkAutomatically)
+  createKeyed(
+    () => {
+      const unreachable = app.serverUnreachable(base)
+
+      if (unreachable !== undefined) return unreachable ? "unreachable" : "answered"
+    },
+    (result) => updater.connectionChecked(result === "unreachable"),
+  )
 
   const run = () => {
     const next = webUpdateAction(state()).run
