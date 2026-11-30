@@ -128,7 +128,7 @@ function fakeApis(storage: (plugin: string) => Storage): HostApiFactories {
     router: () => router,
     keybinds: () => keybinds,
     servers: () => servers,
-    servingServerUnreachable: () => () => false,
+    serverUnreachable: () => () => false,
     workspaces: () => workspaces,
     desktop: () => undefined,
     sessions: () => ({ list: () => [], current: () => undefined }),
@@ -410,7 +410,7 @@ function standIn(overrides: Partial<Interface>): Interface {
     matches: () => false,
     servers: () => ["local"],
     server: () => undefined,
-    servingServerUnreachable: () => false,
+    serverUnreachable: () => false,
     ...overrides,
   }
 }

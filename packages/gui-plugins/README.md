@@ -489,6 +489,7 @@ Desktop windows load storage over IPC; the web reads it synchronously. A read be
 A public `from` names older keys of the same storage. Built-ins also import parts of the app's own keys, which they replaced: `BuiltinStore.global` and `BuiltinStore.session` from `@opencode/plugin/gui/builtin` take `{ key, sessions?, pick }`, and `builtinMainContext(ctx).storage` takes main's older homes.
 
 Before reloading the web app, the built-in updater waits for pending asynchronous storage writes through `builtinContext(ctx).storage.flushWrites()`.
+After a browser refresh of a worker-controlled page, the updater uses `builtinContext(ctx).serverUnreachable(id)` to read the app's first health result for its serving backend. If that backend is unreachable, it checks that the current page is available over the network before reloading from the server.
 
 Review imports one session's slice of an app key that holds every session:
 
