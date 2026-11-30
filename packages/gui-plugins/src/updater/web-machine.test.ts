@@ -22,7 +22,11 @@ function replay(events: readonly WebUpdateEvent[]) {
   return { state, effects }
 }
 
-const auto = (at: number): WebUpdateEvent => ({ type: "check.requested", manual: false, at })
+const auto = (at: number): Extract<WebUpdateEvent, { type: "check.requested" }> => ({
+  type: "check.requested",
+  manual: false,
+  at,
+})
 
 const manual = (at: number): WebUpdateEvent => ({ type: "check.requested", manual: true, at })
 
@@ -203,5 +207,89 @@ describe("web update machine", () => {
     const result = replay([{ type: "registered", worker: "waiting" }, auto(0), manual(0)])
 
     expect(result.effects).toEqual([{ type: "announce" }, { type: "announce" }])
+  })
+
+  test("a confirmed version change applies only to the current waiting build", () => {
+    const checkVersion = { ...auto(0), verifyVersion: true } as const
+
+    const pending = [
+      { type: "registered", worker: "none", recover: true },
+      auto(0),
+      { type: "worker.installing" },
+      checkVersion,
+    ] as const
+
+    const verified = { type: "version.settled", attempt: 2, changed: true } as const
+
+    expect(replay(pending).effects).toEqual([{ type: "update", attempt: 1 }])
+
+    const ready = [...pending, { type: "worker.installed" }, checkVersion] as const
+    expect(replay(ready).effects.at(-1)).toEqual({ type: "verify-version", attempt: 2 })
+    expect(replay([...ready, { ...verified, attempt: 1 }]).state.status).toBe("ready")
+
+    const applying = replay([...ready, verified])
+    expect(applying.state.status).toBe("applying")
+    expect(applying.effects.at(-1)).toEqual({ type: "skip-waiting" })
+    expect(replay([...ready, verified, { type: "controller.changed" }]).effects.at(-1)).toEqual({ type: "reload" })
+  })
+
+  test("a failed or equal version check ends recovery and leaves the manual action available", () => {
+    const ready = [
+      { type: "registered", worker: "waiting", recover: true },
+      { ...auto(0), verifyVersion: true },
+      { type: "version.settled", attempt: 1, changed: false },
+      { ...auto(AUTO_CHECK_SPACING_MS - 1), verifyVersion: true },
+    ] as const
+
+    expect(replay(ready).state.status).toBe("ready")
+    expect(replay(ready).effects).toEqual([{ type: "announce" }, { type: "verify-version", attempt: 1 }])
+    expect(replay([...ready, { type: "apply.requested" }]).effects.at(-1)).toEqual({ type: "skip-waiting" })
+    expect(replay([...ready, { ...auto(AUTO_CHECK_SPACING_MS), verifyVersion: true }]).effects).toEqual(
+      replay(ready).effects,
+    )
+  })
+
+  test("an automatic takeover timeout keeps the page open", () => {
+    const result = replay([
+      { type: "registered", worker: "waiting", recover: true },
+      { ...auto(0), verifyVersion: true },
+      { type: "version.settled", attempt: 1, changed: true },
+      { type: "apply.timeout" },
+    ])
+
+    expect(result.state.status).toBe("ready")
+    expect(result.effects).toEqual([
+      { type: "announce" },
+      { type: "verify-version", attempt: 1 },
+      { type: "skip-waiting" },
+    ])
+  })
+
+  test("normal visits and reloads with no update available keep later background updates manual", () => {
+    const verify = { ...auto(AUTO_CHECK_SPACING_MS), verifyVersion: true }
+    const normal = replay([{ type: "registered", worker: "waiting" }, verify])
+
+    const later = replay([
+      { type: "registered", worker: "none", recover: true },
+      auto(0),
+      { type: "check.settled", attempt: 1, worker: "none" },
+      { type: "worker.installing" },
+      { type: "worker.installed" },
+      verify,
+    ])
+
+    expect(normal.effects).toEqual([{ type: "announce" }])
+    expect(later.effects).toEqual([{ type: "update", attempt: 1 }, { type: "announce" }])
+  })
+
+  test("a pending server connection cannot cause an automatic reload after the recovery window ends", () => {
+    const result = replay([
+      { type: "registered", worker: "waiting", recover: true },
+      { type: "recovery.timeout" },
+      { ...auto(0), verifyVersion: true },
+    ])
+
+    expect(result.state.status).toBe("ready")
+    expect(result.effects).toEqual([{ type: "announce" }])
   })
 })

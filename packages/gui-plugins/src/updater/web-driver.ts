@@ -7,7 +7,9 @@ const CHECK_INTERVAL_MS = 10 * 60_000
 /** The channel the app's windows share to reload together after a reset. */
 const RESET_CHANNEL = "opencode.updater.reset"
 
-/** How long `applying` waits for the new worker to take over before reloading anyway. */
+const RELOAD_MARKER = "opencode.updater.reload"
+
+/** How long `applying` waits for the new worker to take over. */
 const APPLY_TIMEOUT_MS = 10_000
 
 type Current = {
@@ -15,6 +17,7 @@ type Current = {
   registration?: ServiceWorkerRegistration
   /** The deadlines of the check in flight and of the takeover. */
   timers: { check?: ReturnType<typeof setTimeout>; apply?: ReturnType<typeof setTimeout> }
+  verification?: AbortController
 }
 
 export type WebUpdateReport =
@@ -22,6 +25,12 @@ export type WebUpdateReport =
   | { readonly result: "failed"; readonly message: string }
 
 export type WebUpdaterOptions = {
+  /** The version of this web build. */
+  readonly version?: string
+  /** Resolve the authenticated version reader for the worker scope once the app's server is available. */
+  readonly serverVersion?: (scope: string) => ((signal: AbortSignal) => Promise<string | undefined>) | undefined
+  /** Flush pending writes before a service worker takeover reloads the page. */
+  readonly beforeReload?: () => Promise<void>
   /** The state changed. */
   readonly changed: (state: WebUpdateState) => void
   /** A newer build is ready to load. */
@@ -37,6 +46,7 @@ export type WebUpdaterOptions = {
  */
 export function startWebUpdater(options: WebUpdaterOptions) {
   const container = "serviceWorker" in navigator ? navigator.serviceWorker : undefined
+  const recover = userReload() && !!container?.controller
 
   // The app's windows share one saved copy, so a reset in one tells the others to reload.
   const channel = container && "BroadcastChannel" in window ? new BroadcastChannel(RESET_CHANNEL) : undefined
@@ -58,16 +68,24 @@ export function startWebUpdater(options: WebUpdaterOptions) {
   }
 
   const apply = (event: WebUpdateEvent) => {
-    const step = transitionWebUpdate(current.state, event)
+    const previous = current.state
+    const step = transitionWebUpdate(previous, event)
 
-    if (step.state !== current.state) {
+    if (step.state !== previous) {
       current.state = step.state
+
+      if (previous.status === "ready" && (step.state.status !== "ready" || !step.state.recover))
+        current.verification?.abort()
+
+      if (previous.status === "applying" && step.state.status !== "applying") clearTimeout(current.timers.apply)
 
       // The window that owns the signal is going away.
       if (step.state.status !== "disposed") options.changed(step.state)
     }
 
     step.effects.forEach(perform)
+
+    if (step.state.status === "ready" && previous.status !== "ready" && event.type !== "apply.timeout") check(false)
   }
 
   const perform = (effect: WebUpdateEffect) => {
@@ -75,13 +93,78 @@ export function startWebUpdater(options: WebUpdaterOptions) {
 
     if (effect.type === "report") return options.report(effect)
 
-    if (effect.type === "reload") return location.reload()
+    if (effect.type === "reload") {
+      if (!options.beforeReload) return reload()
+
+      return void options.beforeReload().then(() => {
+        if (current.state.status === "reloading") reload()
+      })
+    }
 
     if (effect.type === "reset") return void reset(channel)
 
     const registration = current.registration
 
     if (!registration) return
+
+    if (effect.type === "verify-version") {
+      const worker = registration.waiting
+      const readVersion = options.serverVersion?.(registration.scope)
+      const controller = new AbortController()
+      current.verification = controller
+
+      const settled = (changed: boolean) => dispatch({ type: "version.settled", attempt: effect.attempt, changed })
+
+      const timer = setTimeout(() => {
+        controller.abort()
+
+        settled(false)
+      }, CHECK_TIMEOUT_MS)
+
+      controller.signal.addEventListener("abort", () => clearTimeout(timer), { once: true })
+
+      return void Promise.try(async () => {
+        if (!worker || !readVersion) return
+
+        // A newer deployment may have replaced the server's worker while this build waited.
+        await registration.update()
+
+        if (controller.signal.aborted) return
+
+        if (registration.installing) {
+          dispatch({ type: "worker.installing" })
+
+          return
+        }
+
+        const candidate = registration.waiting
+
+        if (!candidate) return
+
+        const version = await readVersion(controller.signal)
+
+        return { candidate, version }
+      })
+        .then(
+          (result) => {
+            if (controller.signal.aborted) return
+
+            settled(
+              !!result?.version &&
+                result.version !== "unknown" &&
+                result.version !== options.version &&
+                !registration.installing &&
+                registration.waiting === result.candidate,
+            )
+          },
+          () => settled(false),
+        )
+        .finally(() => {
+          clearTimeout(timer)
+
+          if (current.verification === controller) current.verification = undefined
+        })
+    }
 
     if (effect.type === "update") {
       const attempt = effect.attempt
@@ -104,7 +187,18 @@ export function startWebUpdater(options: WebUpdaterOptions) {
     current.timers.apply = setTimeout(() => dispatch({ type: "apply.timeout" }), APPLY_TIMEOUT_MS)
   }
 
-  const check = (manual: boolean) => dispatch({ type: "check.requested", manual, at: Date.now() })
+  const check = (manual: boolean) =>
+    dispatch({
+      type: "check.requested",
+      manual,
+      at: Date.now(),
+      verifyVersion: !!(
+        container?.controller &&
+        current.registration?.waiting &&
+        options.version &&
+        options.serverVersion?.(current.registration.scope)
+      ),
+    })
 
   const listen = (target: EventTarget, type: string, listener: () => void) => {
     target.addEventListener(type, listener)
@@ -133,12 +227,19 @@ export function startWebUpdater(options: WebUpdaterOptions) {
       if (current.state.status === "disposed") return
 
       current.registration = registration
+
+      if (recover) {
+        const timer = setTimeout(() => dispatch({ type: "recovery.timeout" }), CHECK_TIMEOUT_MS)
+        cleanup.push(() => clearTimeout(timer))
+      }
+
       listen(registration, "updatefound", () => {
-        dispatch({ type: "worker.installing" })
+        if (registration.installing) dispatch({ type: "worker.installing" })
+
         track(registration.installing)
       })
       track(registration.installing)
-      dispatch({ type: "registered", worker: newest(registration) })
+      dispatch({ type: "registered", worker: newest(registration), recover })
       check(false)
     })
 
@@ -164,12 +265,15 @@ export function startWebUpdater(options: WebUpdaterOptions) {
     state: () => current.state,
     /** Asks the server for a newer build now and reports what it found. */
     check: () => check(true),
+    /** Recheck when the app's authenticated server connection becomes available. */
+    checkAutomatically: () => check(false),
     /** Moves every window to the downloaded build. */
     apply: () => dispatch({ type: "apply.requested" }),
     /** Drops the saved copy of the app and loads the server's current build. */
     reset: () => dispatch({ type: "reset.requested" }),
     dispose: () => {
       dispatch({ type: "disposed" })
+      current.verification?.abort()
       clearTimeout(current.timers.check)
       clearTimeout(current.timers.apply)
       cleanup.splice(0).forEach((run) => run())
@@ -178,11 +282,36 @@ export function startWebUpdater(options: WebUpdaterOptions) {
 }
 
 function newest(registration: ServiceWorkerRegistration): WebWorker {
-  if (registration.waiting) return "waiting"
-
   if (registration.installing) return "installing"
 
+  if (registration.waiting) return "waiting"
+
   return "none"
+}
+
+function userReload() {
+  const navigation = performance.getEntriesByType("navigation")[0]
+
+  try {
+    if (sessionStorage.getItem(RELOAD_MARKER) !== null) {
+      sessionStorage.removeItem(RELOAD_MARKER)
+
+      return false
+    }
+
+    return navigation instanceof PerformanceNavigationTiming && navigation.type === "reload"
+  } catch {
+    // Without a per-tab marker we cannot distinguish our own reload from a user refresh.
+    return false
+  }
+}
+
+function reload() {
+  try {
+    sessionStorage.setItem(RELOAD_MARKER, "1")
+  } catch {}
+
+  location.reload()
 }
 
 // Every window of this origin loses the saved app. The others reload only once it is gone, so they load the server's
@@ -196,5 +325,5 @@ async function reset(channel: BroadcastChannel | undefined) {
     ...names.map((name) => caches.delete(name)),
   ])
   channel?.postMessage("reset")
-  location.reload()
+  reload()
 }

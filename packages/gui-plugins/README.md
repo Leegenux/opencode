@@ -486,6 +486,8 @@ Desktop windows load storage over IPC; the web reads it synchronously. A read be
 
 A public `from` names older keys of the same storage. Built-ins also import parts of the app's own keys, which they replaced: `BuiltinStore.global` and `BuiltinStore.session` from `@opencode/plugin/gui/builtin` take `{ key, sessions?, pick }`, and `builtinMainContext(ctx).storage` takes main's older homes.
 
+Before reloading the web app, the built-in updater waits for pending asynchronous storage writes through `builtinContext(ctx).storage.flushWrites()`.
+
 Review imports one session's slice of an app key that holds every session:
 
 <!-- source: src/review/index.ts#session -->
