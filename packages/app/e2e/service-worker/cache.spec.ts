@@ -17,11 +17,14 @@ const updaterDriver = fileURLToPath(
 
 type Site = {
   url: string
-  deploy: (fault?: "failed" | "html" | "corrupt" | "mixed-html" | "blocked") => void
+  deploy: (fault?: "failed" | "html" | "corrupt" | "mixed-html" | "blocked", serverVersion?: string | null) => void
+  deployLatest: () => void
   legacy: () => void
   requests: string[]
   release: () => void
 }
+
+type Deployment = { version: string; serverVersion: string | null; fault: string; legacy: boolean }
 
 const fixture = test.extend<{ site: Site }, { builds: Record<string, Record<string, Buffer>> }>({
   builds: [
@@ -30,7 +33,7 @@ const fixture = test.extend<{ site: Site }, { builds: Record<string, Record<stri
       const builds: Record<string, Record<string, Buffer>> = {}
 
       try {
-        for (const version of ["old", "new"]) {
+        for (const version of ["old", "new", "latest"]) {
           const root = join(directory, version)
           const outDir = join(root, "dist")
           await mkdir(join(root, "public", "nested"), { recursive: true })
@@ -41,24 +44,33 @@ const fixture = test.extend<{ site: Site }, { builds: Record<string, Record<stri
             document.querySelector("button").onclick = async () => {
               document.querySelector("output").textContent = await (await import("./lazy.js")).load()
             };
-            // ?updater runs the web app's real update driver, with its actions as buttons.
-            if (location.search.includes("updater")) import(${JSON.stringify(updaterDriver)}).then(({ startWebUpdater }) => {
-              const state = Object.assign(document.createElement("p"), { ariaLabel: "Update state" });
-              const announced = Object.assign(document.createElement("p"), { ariaLabel: "Update offered" });
-              const offline = Object.assign(document.createElement("input"), { type: "checkbox", ariaLabel: "Server unreachable" });
-              const updater = startWebUpdater({
-                changed: (next) => {
-                  state.textContent = next.status;
-                  updater.rememberRefreshReset(offline.checked && next.status === "ready");
-                },
+              // ?updater runs the web app's real update driver, with its actions as buttons.
+              if (location.search.includes("updater")) import(${JSON.stringify(updaterDriver)}).then(({ startWebUpdater }) => {
+               const state = Object.assign(document.createElement("p"), { ariaLabel: "Update state" });
+               const announced = Object.assign(document.createElement("p"), { ariaLabel: "Update offered" });
+               const params = new URLSearchParams(location.search);
+               const draft = document.querySelector("textarea");
+               const saving = params.has("save-draft") ? Promise.withResolvers() : undefined;
+               if (saving) draft.value = sessionStorage.getItem("draft") ?? "";
+               let connected = !params.has("wait-for-connection");
+               const updater = startWebUpdater({
+                 version: "${version}",
+                 beforeReload: saving && (() => saving.promise.then(() => sessionStorage.setItem("draft", draft.value))),
+                 serverVersion: (scope) => connected && params.has("version-sync") ? async (signal) => {
+                   const response = await fetch(new URL("api/info", scope), { signal });
+                   if (!response.ok) throw new Error(String(response.status));
+                   return (await response.json()).version;
+                 } : undefined,
+                 changed: (next) => (state.textContent = next.status),
                 announce: () => (announced.textContent = "yes"),
                 report: () => {},
               });
-              state.textContent = updater.state().status;
-              offline.onchange = () => updater.rememberRefreshReset(offline.checked && updater.state().status === "ready");
-              const action = (name, run) => Object.assign(document.createElement("button"), { textContent: name, onclick: run });
-              document.body.append(state, announced, offline, action("Check for updates", updater.check), action("Update now", updater.apply), action("Reload from server", updater.reset));
-            });`,
+               state.textContent = updater.state().status;
+               const action = (name, run) => Object.assign(document.createElement("button"), { textContent: name, onclick: run });
+               document.body.append(state, announced, action("Check for updates", updater.check), action("Update now", updater.apply), action("Reload from server", updater.reset));
+               if (!connected) document.body.append(action("Connect", () => { connected = true; updater.checkAutomatically() }));
+               if (saving) document.body.append(action("Finish saving", saving.resolve));
+             });`,
               "lazy.js": `export async function load() { return (await import("./nested.js")).value }`,
               "nested.js": `export const value = "${version} nested lazy loaded"`,
               "public/nested/data.json": JSON.stringify({ version }),
@@ -97,7 +109,13 @@ const fixture = test.extend<{ site: Site }, { builds: Record<string, Record<stri
     { scope: "worker" },
   ],
   site: async ({ builds }, use) => {
-    const state = { version: "old", fault: "", legacy: false }
+    const state: Deployment = {
+      version: "old",
+      serverVersion: "test",
+      fault: "",
+      legacy: false,
+    }
+
     const requests: string[] = []
     const blocked: ServerResponse[] = []
     const release = () => blocked.splice(0).forEach((response) => response.end(builds.new["/large.bin"]))
@@ -111,10 +129,18 @@ const fixture = test.extend<{ site: Site }, { builds: Record<string, Record<stri
       if (path === "/observer.html")
         return void response.writeHead(200, { "content-type": "text/html" }).end("<title>Worker observer</title>")
 
-      if (path === "/api/info")
-        return void response
-          .writeHead(200, { "content-type": "application/json" })
-          .end(`{"version":"test","pid":1,"urls":["${url.origin}"],"paths":{"tmp":"/tmp/opencode"}}`)
+      if (path === "/api/info") {
+        if (state.serverVersion === null) return void response.writeHead(401).end()
+
+        return void response.writeHead(200, { "content-type": "application/json" }).end(
+          JSON.stringify({
+            version: state.serverVersion,
+            pid: 1,
+            urls: [url.origin],
+            paths: { tmp: "/tmp/opencode" },
+          }),
+        )
+      }
 
       if (path === "/sw.js" && state.legacy && state.version === "old") {
         // Model the shipped worker's shared precache name and cache-first navigation behavior.
@@ -175,9 +201,15 @@ const fixture = test.extend<{ site: Site }, { builds: Record<string, Record<stri
     try {
       await use({
         url: `http://127.0.0.1:${address.port}`,
-        deploy: (fault = undefined) => {
+        deploy: (fault, serverVersion = "test") => {
           state.version = "new"
+          state.serverVersion = serverVersion
           state.fault = fault ?? ""
+        },
+        deployLatest: () => {
+          state.version = "latest"
+          state.serverVersion = "latest"
+          state.fault = ""
         },
         legacy: () => {
           state.legacy = true
@@ -359,38 +391,146 @@ fixture(
   },
 )
 
-fixture("refresh reloads the server copy only when disconnected with an update ready", async ({ page, site }) => {
-  const url = `${site.url}/?updater`
-  await install(page, url)
-  await page.getByRole("checkbox", { name: "Server unreachable" }).check()
-  await page.reload()
-  await expect(page.getByRole("heading")).toHaveText("old")
+fixture(
+  "a browser refresh recovers both tabs only after the server's new build is complete",
+  async ({ page, context, site }) => {
+    const path = "/workspace/reopened?updater&version-sync#message"
+    await install(page, `${site.url}${path}`)
+    await expect(page.getByLabel("Update state")).toHaveText("idle")
+    const second = await context.newPage()
+    await second.goto(`${site.url}${path}`)
+    await expect(second.getByLabel("Update state")).toHaveText("idle")
 
-  site.deploy()
-  await page.getByRole("button", { name: "Check for updates" }).click()
-  await expect(page.getByLabel("Update state")).toHaveText("ready")
-  await page.reload()
-  await expect(page.getByRole("heading")).toHaveText("old")
-  await expect(page.getByLabel("Update state")).toHaveText("ready")
+    site.requests.length = 0
+    site.deploy("blocked", "new")
+    const worker = await update(page)
+    await expect.poll(() => site.requests.includes("/large.bin")).toBe(true)
+    expect(await worker.evaluate((worker) => worker.state)).toBe("installing")
+    await expect(page.getByLabel("Update state")).toHaveText("downloading")
+    expect(site.requests).not.toContain("/api/info")
 
-  await page.getByRole("checkbox", { name: "Server unreachable" }).check()
-  await expect(page.getByRole("heading")).toHaveText("old")
+    await page.reload()
+    await expect(page.getByLabel("Update state")).toHaveText("downloading")
+    site.release()
+
+    for (const tab of [page, second]) {
+      await expect(tab.getByRole("heading")).toHaveText("new")
+      await expect(tab).toHaveURL(`${site.url}${path}`)
+      await expect(tab.getByLabel("Update state")).toHaveText("idle")
+    }
+
+    await second.getByRole("button", { name: "Load lazy" }).click()
+    await expect(second.getByRole("status")).toHaveText("new nested lazy loaded")
+  },
+)
+
+for (const serverVersion of ["old", null]) {
+  fixture(
+    `${serverVersion === null ? "an unauthorized version check" : "an unchanged server version"} leaves a downloaded build available for a manual reload`,
+    async ({ page, site }) => {
+      await install(page, `${site.url}/?updater&version-sync`)
+      await expect(page.getByLabel("Update state")).toHaveText("idle")
+      site.deploy(undefined, serverVersion)
+      const checked = page.waitForResponse(`${site.url}/api/info`)
+      await page.reload()
+      expect((await checked).status()).toBe(serverVersion === null ? 401 : 200)
+      await expect(page.getByLabel("Update state")).toHaveText("ready")
+      await expect(page.getByRole("heading")).toHaveText("old")
+      await page.getByRole("button", { name: "Update now" }).click()
+      await expect(page.getByRole("heading")).toHaveText("new")
+    },
+  )
+}
+
+fixture(
+  "reloads directly into the latest deployment when an older update is already waiting",
+  async ({ page, context, site }) => {
+    await install(page, site.url)
+    site.deploy(undefined, "new")
+    await update(page)
+    await waiting(page)
+
+    site.deployLatest()
+    const second = await context.newPage()
+    await second.addInitScript(() => {
+      const builds = JSON.parse(sessionStorage.getItem("observed-builds") ?? "[]")
+      window.addEventListener("load", () => {
+        builds.push(document.querySelector("h1")?.textContent)
+        sessionStorage.setItem("observed-builds", JSON.stringify(builds))
+      })
+    })
+    await second.goto(`${site.url}/?updater&version-sync`)
+    await expect(second.getByLabel("Update state")).toHaveText("ready")
+    await second.reload()
+    await expect(second.getByRole("heading")).toHaveText("latest")
+    expect(await second.evaluate(() => JSON.parse(sessionStorage.getItem("observed-builds") ?? "[]"))).toEqual([
+      "old",
+      "old",
+      "latest",
+    ])
+  },
+)
+
+fixture(
+  "a waiting update applies when the app's server connection becomes available",
+  async ({ page, context, site }) => {
+    await install(page, site.url)
+    site.deploy(undefined, "new")
+    await update(page)
+    await waiting(page)
+
+    const second = await context.newPage()
+    await second.goto(`${site.url}/?updater&version-sync&wait-for-connection`)
+    await second.reload()
+    await expect(second.getByLabel("Update state")).toHaveText("ready")
+    await expect(second.getByRole("heading")).toHaveText("old")
+    expect(site.requests).not.toContain("/api/info")
+
+    await second.getByRole("button", { name: "Connect" }).click()
+    await expect(second.getByRole("heading")).toHaveText("new")
+  },
+)
+
+fixture("waits for an open tab's draft to save before reloading it", async ({ page, context, site }) => {
+  await install(page, `${site.url}/?updater&version-sync`)
+  await expect(page.getByLabel("Update state")).toHaveText("idle")
+  const second = await context.newPage()
+  await second.goto(`${site.url}/?updater&save-draft`)
+  await expect(second.getByLabel("Update state")).toHaveText("idle")
+  await second.getByLabel("Draft").fill("An unsent prompt")
+
+  site.deploy(undefined, "new")
   await page.reload()
-  await expect(page.getByRole("heading")).toHaveText("new")
-  await expect(page).toHaveURL(url)
-  expect(await page.evaluate(() => navigator.serviceWorker.controller)).toBeNull()
+  await expect(second.getByLabel("Update state")).toHaveText("reloading")
+  await expect(second.getByRole("heading")).toHaveText("old")
+  await second.getByRole("button", { name: "Finish saving" }).click()
+
+  await expect(second.getByRole("heading")).toHaveText("new")
+  await expect(second.getByLabel("Draft")).toHaveValue("An unsent prompt")
+})
+
+fixture("a server update offers a reload without refreshing a tab in the background", async ({ page, site }) => {
+  await install(page, `${site.url}/?updater&version-sync`)
+  await expect(page.getByLabel("Update state")).toHaveText("idle")
+  site.deploy(undefined, "new")
+  await update(page)
+  await waiting(page)
+  await expect(page.getByLabel("Update offered")).toHaveText("yes")
+  await expect(page.getByRole("heading")).toHaveText("old")
+  expect(site.requests).not.toContain("/api/info")
 })
 
 fixture(
   "reload from server replaces a saved build that cannot update, in every open tab",
   async ({ page, context, site }) => {
-    await install(page, `${site.url}/?updater`)
+    await install(page, `${site.url}/?updater&version-sync`)
     const second = await context.newPage()
     await second.goto(`${site.url}/?updater`)
     await expect(second.getByLabel("Update state")).toHaveText("idle")
-    site.deploy("failed")
+    site.deploy("failed", "new")
     await page.getByRole("button", { name: "Check for updates" }).click()
     await expect(page.getByLabel("Update state")).toHaveText("error")
+    expect(site.requests).not.toContain("/api/info")
     await page.reload()
     await expect(page.getByRole("heading")).toHaveText("old")
 

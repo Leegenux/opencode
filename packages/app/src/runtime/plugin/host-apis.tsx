@@ -84,6 +84,7 @@ import {
   type SideRegionEvent,
 } from "./host-layout-machine"
 import { usePluginHost, type HostApiFactories } from "./host"
+import { flushPersistedWrites } from "@/runtime/persistence/persist"
 import { createLocatedWrites } from "./located"
 import { settlePromptGates } from "./prompt-gate"
 import { createSessionPanelMenu } from "./panel-menu"
@@ -236,6 +237,7 @@ export function createHostApis() {
 
   const apis: HostApiFactories = {
     storage: (plugin, owner, _context, _register, builtin) => ({
+      flushWrites: flushPersistedWrites,
       store<S extends Schema.ConstraintCodec<object, unknown>>(key: string, options: BuiltinStoreOptions<S>) {
         const open = (at: Parameters<typeof persisted>[0]) => {
           const pair = persisted(at, options.schema, options.initial, platform)

@@ -304,6 +304,8 @@ type WindowStorage = Context["storage"]
 
 /** Window storage whose older homes may be parts of shared app keys. */
 export interface BuiltinStorage extends WindowStorage {
+  /** Flush pending edits and wait for asynchronous writes before the window reloads. */
+  flushWrites(): Promise<void>
   /**
    * Opens a store, as `Storage.store` does.
    *

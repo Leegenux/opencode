@@ -3,6 +3,7 @@ import { showToast, toaster } from "@opencode/ui/toast"
 import { createSignal, lazy, onCleanup, Suspense } from "solid-js"
 import { Command, createKeyed, SettingsPage, TitlebarItem, type SetupContext } from "@opencode/plugin/gui"
 import { builtinContext, onIdle } from "@opencode/plugin/gui/builtin"
+import { Schema } from "effect"
 import { startWebUpdater } from "./web-driver"
 import { initialWebUpdate, webUpdateAction, webUpdatePending, type WebUpdateState } from "./web-machine"
 import type definition from "./index"
@@ -10,16 +11,34 @@ import type definition from "./index"
 type Offer = { toast?: number }
 
 /**
- * Updates for the web app and installed web app (PWA): finds the server's newer build, offers it in a toast, the
- * titlebar and Settings › Updates, and moves every open window to it. Settings also offers a full reload from the
- * server for a saved copy that will not update.
+ * Updates for the web app and installed web app (PWA). A browser refresh can apply a waiting build after confirming a
+ * server version change. The user can also apply it from the toast, titlebar or Settings, which offers a full reload
+ * from the server for a saved copy that will not update.
  */
 export function webUpdates(ctx: SetupContext<typeof definition>) {
   const [state, setState] = createSignal<WebUpdateState>(initialWebUpdate)
   // The one "update ready" toast on screen, replaced when it is offered again.
   const offer: Offer = {}
+  const base = new URL(import.meta.env.BASE_URL, location.origin).href.replace(/\/$/, "")
+  const servingServer = () => ctx.servers.get(base)
 
   const updater = startWebUpdater({
+    version: ctx.app.version,
+    beforeReload: builtinContext(ctx).storage.flushWrites,
+    serverVersion(scope) {
+      // A saved connection to another service on this origin can't update this web app.
+      if (scope.replace(/\/$/, "") !== base) return
+
+      const server = servingServer()
+
+      if (!server) return
+
+      return async (signal) => {
+        const info = await server.client.server.info({ signal, headers: { "cache-control": "no-cache" } })
+
+        return Schema.is(Schema.String)(info.version) ? info.version : undefined
+      }
+    },
     changed: setState,
     announce: () => {
       if (offer.toast !== undefined) toaster.dismiss(offer.toast)
@@ -48,12 +67,7 @@ export function webUpdates(ctx: SetupContext<typeof definition>) {
 
   onCleanup(updater.dispose)
 
-  const app = builtinContext(ctx)
-  createKeyed(
-    () => (state().status === "ready" && app.servingServerUnreachable() ? "ready" : "idle"),
-    (status) => updater.rememberRefreshReset(status === "ready"),
-  )
-  onCleanup(() => updater.rememberRefreshReset(false))
+  createKeyed(() => servingServer()?.client, updater.checkAutomatically)
 
   const run = () => {
     const next = webUpdateAction(state()).run
