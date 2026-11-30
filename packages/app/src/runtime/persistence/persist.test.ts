@@ -2,7 +2,7 @@ import { afterEach, describe, expect, jest, test } from "bun:test"
 import type { PersistenceSyncAPI, PersistenceSyncCallback, SyncStorage } from "@solid-primitives/storage"
 import { createRoot } from "solid-js"
 import { createStore } from "solid-js/store"
-import { flushPersisted, persistStore } from "./persist"
+import { flushPersisted, flushPersistedWrites, persistStore } from "./persist"
 import { isPersistReady } from "./persist-machine"
 
 afterEach(() => {
@@ -243,5 +243,43 @@ describe("persistStore", () => {
     expect(second.writes).toEqual([JSON.stringify({ count: 2, label: "" })])
     second.dispose()
     expect(second.writes).toHaveLength(1)
+  })
+
+  test("waits for an in-flight draft write and an edit made while it was saving", async () => {
+    const writes: string[] = []
+    const release = Promise.withResolvers<void>()
+
+    const root = createRoot((dispose) => {
+      const [store, setStore] = createStore<State>({ count: 0, label: "" })
+
+      const persist = persistStore({
+        store,
+        setStore,
+        name: "draft",
+        storage: { getItem: () => null, setItem: () => {}, removeItem: () => {} },
+        serialize: JSON.stringify,
+        deserialize: JSON.parse,
+        delay: 10_000,
+        async write(value) {
+          const label = value.label
+          await release.promise
+          writes.push(label)
+        },
+      })
+
+      return { persist, dispose }
+    })
+
+    try {
+      root.persist.setStore("label", "first draft")
+      root.persist.flush()
+      const saved = flushPersistedWrites()
+      root.persist.setStore("label", "last edit")
+      release.resolve()
+      await saved
+      expect(writes).toEqual(["first draft", "last edit"])
+    } finally {
+      root.dispose()
+    }
   })
 })
