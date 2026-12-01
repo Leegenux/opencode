@@ -18,6 +18,7 @@ import { Permission } from "../../permission.js"
 import { AbsolutePath } from "../../schema.js"
 import { Session } from "../../session.js"
 import type { SessionMessage } from "../../session/message.js"
+import { SessionPrompt } from "../../session/prompt.js"
 import { SessionSchema } from "../../session/schema.js"
 import { SubagentCompletion } from "../../session/subagent-completion.js"
 import { SubagentDepth } from "../../session/subagent-depth.js"
@@ -66,6 +67,9 @@ export const Plugin = {
     const jobs = yield* Job.Service
     const repl = yield* CodeModeRepl.Service
     const pluginScope = yield* Effect.scope
+
+    const promptChild = (input: Parameters<typeof sessions.prompt>[0]) =>
+      sessions.prompt(input).pipe(Effect.provideService(SessionPrompt.Internal, true))
 
     const expectedOutput = (sessionID: SessionSchema.ID) =>
       sessions.get(sessionID).pipe(
@@ -230,7 +234,7 @@ export const Plugin = {
         ],
       })
       // Wake it now, so it keeps running while the script waits, and across a suspend.
-      yield* sessions.prompt({ sessionID: child.id, text: frame(input.prompt, output !== undefined) })
+      yield* promptChild({ sessionID: child.id, text: frame(input.prompt, output !== undefined) })
       return { childSessionID: child.id }
     })
 
@@ -290,7 +294,7 @@ export const Plugin = {
       const failed = (error: CodeModeAgents.CallError): Effect.Effect<unknown, unknown> =>
         Effect.gen(function* () {
           if (error.limit || (yield* taskPrompts()) > retries) return yield* error
-          yield* sessions.prompt({ sessionID: childID, text: task })
+          yield* promptChild({ sessionID: childID, text: task })
           return yield* attempt()
         })
 
@@ -314,7 +318,7 @@ export const Plugin = {
           const [lastUser] = yield* sessions.messages({ sessionID: childID, limit: 1, order: "desc", type: "user" })
           if (lastUser?.type === "user" && lastUser.text === REMINDER_PROMPT)
             return yield* failed(schemaMissError(childID))
-          yield* sessions.prompt({ sessionID: childID, text: REMINDER_PROMPT })
+          yield* promptChild({ sessionID: childID, text: REMINDER_PROMPT })
           const reminder = yield* Effect.result(sessions.resume(childID))
           const reminded = yield* recordedOutput(childID, output)
           if (reminded !== undefined) return reminded.value
@@ -391,7 +395,7 @@ export const Plugin = {
           const drainTurn = (text: string): Effect.Effect<SessionMessage.Info | undefined, CodeModeAgents.CallError> =>
             Effect.gen(function* () {
               const before = yield* lastAssistant(child.id)
-              yield* sessions.prompt({ sessionID: child.id, text, resume: false })
+              yield* promptChild({ sessionID: child.id, text, resume: false })
               yield* sessions
                 .resume(child.id)
                 .pipe(

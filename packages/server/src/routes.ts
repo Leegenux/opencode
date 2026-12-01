@@ -23,6 +23,7 @@ import { BlobStore } from "@opencode/core/blob-store"
 import { VideoGeneration } from "@opencode/core/video-generation"
 import { Worktree } from "@opencode/core/worktree"
 import { Session } from "@opencode/core/session"
+import { SessionPrompt } from "@opencode/core/session/prompt"
 import { Instance } from "@opencode/core/instance/service"
 import { SessionTransfer } from "@opencode/core/session/transfer"
 import { InstructionEntry } from "@opencode/core/session/instruction-entry"
@@ -275,9 +276,11 @@ function makeRoutes(
         Layer.provideMerge(Layer.succeed(UrlParams.CurrentRedactedNames, REDACTED_URL_PARAMS)),
         Layer.tap((context) =>
           Effect.sync(() => {
-            internal = Context.get(context, HttpRouter.HttpRouter)
+            const handle = Context.get(context, HttpRouter.HttpRouter)
               .asHttpEffect()
               .pipe(HttpEffect.toWebHandlerWith(context))
+            const automated = Context.make(SessionPrompt.Internal, true)
+            internal = (request) => handle(request, automated)
           }),
         ),
       )

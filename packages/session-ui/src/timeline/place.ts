@@ -249,7 +249,7 @@ export function placeNotice(
   detail: TimelineDetail,
   timeline: TimelineKind,
 ): TimelinePlacement {
-  if (timeline === "next" && sessionEvent(message)) return "separate"
+  if (timeline === "next" ? sessionEvent(message) : goal(message)) return "separate"
   const source = message.type === "synthetic" ? message.metadata?.source : undefined
 
   const placement =

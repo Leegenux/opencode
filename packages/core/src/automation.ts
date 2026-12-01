@@ -63,6 +63,7 @@ import { Project } from "./project.js"
 import { Session } from "./session.js"
 import { SessionExecution } from "./session/execution.js"
 import { SessionMessage } from "./session/message.js"
+import { SessionPrompt } from "./session/prompt.js"
 import { SessionSchema } from "./session/schema.js"
 import { SessionInboxTable } from "./session/sql.js"
 import { SubagentDepth } from "./session/subagent-depth.js"
@@ -602,16 +603,18 @@ const layer = Layer.effect(
         ) => {
           // A code action's unsuffixed ID identifies its tool calls, not its returned prompt.
           const messageID = SessionMessage.ID.make(action.type === "code" ? `${id}_send` : id)
-          return sessions.prompt(
-            {
-              sessionID,
-              id: messageID,
-              text,
-              delivery: "steer",
-              metadata: { automation: { id: row.id, name: row.name, run, dueAt, late } },
-            },
-            complete({ ...values, last_message_id: messageID }, done),
-          )
+          return sessions
+            .prompt(
+              {
+                sessionID,
+                id: messageID,
+                text,
+                delivery: "steer",
+                metadata: { automation: { id: row.id, name: row.name, run, dueAt, late } },
+              },
+              complete({ ...values, last_message_id: messageID }, done),
+            )
+            .pipe(Effect.provideService(SessionPrompt.Internal, true))
         }
 
         switch (action.type) {

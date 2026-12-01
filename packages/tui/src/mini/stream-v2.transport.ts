@@ -241,11 +241,10 @@ function nextEvent(stream: AsyncIterator<RunV2Event>, signal: AbortSignal) {
 }
 
 async function prepareInitialFile(file: RunFilePart, readTextFile?: StreamInput["readTextFile"]) {
-  if (file.mime !== "text/plain") return { type: "file" as const, file: { uri: file.url, name: file.filename } }
-  const content = file.url.startsWith("data:")
-    ? Buffer.from(file.url.slice(file.url.indexOf(",") + 1), "base64").toString("utf8")
-    : await (readTextFile?.(file.url) ?? Promise.reject(new Error("Local text file acquisition is unavailable")))
-  return { type: "text" as const, text: `<file name="${file.filename}">\n${content}\n</file>` }
+  if (file.mime !== "text/plain" || file.url.startsWith("data:")) return { uri: file.url, name: file.filename }
+  const content = await (readTextFile?.(file.url) ??
+    Promise.reject(new Error("Local text file acquisition is unavailable")))
+  return { uri: `data:text/plain;base64,${Buffer.from(content).toString("base64")}`, name: file.filename }
 }
 
 function promptFileMention(part: PromptFilePart) {
@@ -278,17 +277,11 @@ async function prepareAttachments(
   readTextFile?: StreamInput["readTextFile"],
 ) {
   const initial = next.includeFiles ? next.files : []
-  if (mode === "command") {
-    return {
-      text: [],
-      files: [...initial.map((file) => ({ uri: file.url, name: file.filename })), ...promptFiles(next)],
-    }
-  }
-  const prepared = await Promise.all(initial.map((file) => prepareInitialFile(file, readTextFile)))
-  return {
-    text: prepared.flatMap((file) => (file.type === "text" ? [file.text] : [])),
-    files: [...prepared.flatMap((file) => (file.type === "file" ? [file.file] : [])), ...promptFiles(next)],
-  }
+  const prepared =
+    mode === "command"
+      ? initial.map((file) => ({ uri: file.url, name: file.filename }))
+      : await Promise.all(initial.map((file) => prepareInitialFile(file, readTextFile)))
+  return [...prepared, ...promptFiles(next)]
 }
 
 function promptAgents(next: SessionTurnInput) {
@@ -1039,8 +1032,7 @@ export async function createSessionTransport(input: StreamInput): Promise<Sessio
     if (!current(attempt)) return
     const client = attempt.client
     if (catalogEvents.has(event.type)) {
-      if (input.location && event.location && event.location.directory !== input.location.directory)
-        return
+      if (input.location && event.location && event.location.directory !== input.location.directory) return
       void refreshCatalog(attempt)
       return
     }
@@ -1762,7 +1754,7 @@ export async function createSessionTransport(input: StreamInput): Promise<Sessio
     const messageID = next.prompt.messageID
     if (!messageID) throw new Error("Prompt message ID is required")
     const command = next.prompt.command
-    const attachments = await prepareAttachments(next, command ? "command" : "prompt", input.readTextFile)
+    const files = await prepareAttachments(next, command ? "command" : "prompt", input.readTextFile)
     const agents = promptAgents(next)
     const skills = promptSkills(next)
     if (!command) {
@@ -1771,8 +1763,8 @@ export async function createSessionTransport(input: StreamInput): Promise<Sessio
         {
           sessionID: input.sessionID,
           id: messageID,
-          text: [next.prompt.text, ...attachments.text].join("\n\n"),
-          files: attachments.files.length ? attachments.files : undefined,
+          text: next.prompt.text,
+          files: files.length ? files : undefined,
           agents: agents.length ? agents : undefined,
           skills: skills.length ? skills : undefined,
           delivery,
@@ -1787,7 +1779,7 @@ export async function createSessionTransport(input: StreamInput): Promise<Sessio
         sessionID: input.sessionID,
         name: command.name,
         text: command.arguments,
-        files: attachments.files.length ? attachments.files : undefined,
+        files: files.length ? files : undefined,
         agents: agents.length ? agents : undefined,
         skills: skills.length ? skills : undefined,
         delivery,
