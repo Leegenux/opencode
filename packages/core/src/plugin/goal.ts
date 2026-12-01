@@ -2,18 +2,13 @@ export * as GoalPlugin from "./goal.js"
 
 import { AIError, Message } from "@opencode/ai/effect"
 import { define } from "@opencode/plugin/effect/plugin"
-import type { SessionIdleBackground } from "@opencode/plugin/effect/session"
 import { Goal } from "@opencode/schema/goal"
+import { Session } from "@opencode/schema/session"
 import { isExactRootFallback } from "@opencode/util/session-title-fallback"
 import { Cause, Clock, DateTime, Duration, Effect, FiberMap, Option, Schema, Stream } from "effect"
-import { Database } from "../database/database.js"
 import { KeyedMutex } from "../effect/keyed-mutex.js"
 import { KV } from "../kv.js"
-import { Session } from "../session.js"
-import { SessionContext } from "../session/context.js"
-import { SessionHistory } from "../session/history.js"
-import { SessionInbox } from "../session/inbox.js"
-import type { SessionMessage } from "../session/message.js"
+import { PluginHooks } from "./hooks.js"
 import CONTINUATION from "./goal/continuation.txt"
 import JUDGE from "./goal/judge.txt"
 import KICKOFF from "./goal/kickoff.txt"
@@ -29,8 +24,6 @@ export const WAIT_LIMIT = Duration.minutes(30)
 let processBoot: string | undefined
 const boot = () => (processBoot ??= crypto.randomUUID())
 
-// A Session keeps its goal across Locations, each with its own plugin instance.
-const locks = KeyedMutex.makeUnsafe<Session.ID>()
 type State = Goal.State
 const decodeState = Schema.decodeUnknownOption(Goal.State)
 // Storage key prefix of a Session's goal. Plugin storage is the plugin's own, so children and forks start without one.
@@ -40,6 +33,9 @@ const Verdict = Schema.Struct({
   verdict: Schema.Literals(["done", "continue", "blocked", "paused", "wait"]),
   reason: Schema.String,
   next_step: Schema.optionalKey(Schema.String),
+  progress: Schema.optionalKey(Schema.String),
+  completed: Schema.optionalKey(Schema.Array(Schema.String)),
+  remaining: Schema.optionalKey(Schema.Array(Schema.String)),
 })
 type Verdict = typeof Verdict.Type
 const decodeVerdict = Schema.decodeUnknownOption(Schema.fromJsonString(Verdict))
@@ -49,10 +45,8 @@ const USAGE = "Usage: /goal <objective> | pause | resume | clear"
 export const Plugin = define({
   id: "opencode.goal",
   effect: Effect.fn(function* (ctx) {
-    const sessions = yield* Session.Service
-    const database = yield* Database.Service
-    const context = yield* SessionContext.Service
-
+    const hooks = yield* PluginHooks.Service
+    const locks = KeyedMutex.makeUnsafe<Session.ID>()
     const read = Effect.fn("GoalPlugin.read")(function* (sessionID: string) {
       return Option.getOrUndefined(decodeState(yield* ctx.storage.get(PREFIX + sessionID)))
     })
@@ -63,118 +57,148 @@ export const Plugin = define({
       })
       .pipe(Effect.orDie)
 
-    // Clients read the goal through `get` and follow `changed`, so every write publishes the new value.
-    const write = Effect.fn("GoalPlugin.write")(function* (sessionID: string, goal: State | undefined) {
-      yield* goal ? ctx.storage.set(PREFIX + sessionID, goal) : ctx.storage.remove(PREFIX + sessionID)
-      yield* rpc.events
+    const changed = (sessionID: string, goal: State | undefined) =>
+      rpc.events
         .emit("changed", { sessionID, goal: goal ?? null })
         .pipe(Effect.catchCause((cause) => Effect.logWarning("failed to publish a goal change", { sessionID, cause })))
+
+    const write = Effect.fn("GoalPlugin.write")(function* (sessionID: string, goal: State | undefined) {
+      yield* goal ? ctx.storage.set(PREFIX + sessionID, goal) : ctx.storage.remove(PREFIX + sessionID)
+      yield* changed(sessionID, goal)
     })
 
-    // Admission may wake the runner or commit a staged revert. Both must see the state after the command.
-    const snapshot = (sessionID: Session.ID) => locks.withLock(sessionID)(read(sessionID))
+    const update = Effect.fn("GoalPlugin.update")(function* (sessionID: Session.ID, goal: State) {
+      const now = yield* Clock.currentTimeMillis
+      const next = { ...goal, updatedAt: Math.max(now, goal.updatedAt + 1) }
+      yield* write(sessionID, next)
+      return next
+    })
 
-    const replace = Effect.fn("GoalPlugin.replace")(
-      function* (sessionID: Session.ID, expected: State, next: State | undefined) {
-        if (!sameRevision(yield* read(sessionID), expected)) return false
-        yield* write(sessionID, next)
-        return true
-      },
-      (effect, sessionID) => locks.withLock(sessionID)(effect),
+    // Check and write under the same lock as user controls. The model request itself never holds the lock.
+    const pauseActive = (sessionID: Session.ID, reason: string, expected?: State) =>
+      locks.withLock(sessionID)(
+        Effect.gen(function* () {
+          const current = yield* read(sessionID)
+          if (current?.status !== "active" || (expected && !matches(current, expected))) return
+          yield* update(sessionID, { ...current, status: "paused", reason })
+        }),
+      )
+
+    function newGoal(objective: string, now: number, promptID?: string): State {
+      return {
+        id: promptID ?? crypto.randomUUID(),
+        objective,
+        status: "active",
+        rounds: 0,
+        maxRounds: MAX_ROUNDS,
+        boot: boot(),
+        updatedAt: now,
+        ...(promptID ? { source: "prompt" } : {}),
+      }
+    }
+
+    yield* hooks.register("session", "goal.intent", (event) =>
+      locks.withLock(event.sessionID)(
+        Effect.gen(function* () {
+          const current = yield* read(event.sessionID)
+          const now = yield* Clock.currentTimeMillis
+          const intent = event.intent
+          const next = (() => {
+            if (intent.type !== "start") {
+              if (current?.status !== "active") return undefined
+              return {
+                ...current,
+                status: "paused" as const,
+                reason: intent.type === "stop" ? "Stopped by the user" : "The user switched to a different task",
+                updatedAt: Math.max(now, current.updatedAt + 1),
+              }
+            }
+            if (current?.status !== "active" || current.boot !== boot() || intent.replace)
+              return newGoal(intent.objective, now, event.messageID)
+            const alreadyIncluded = current.objective.includes(intent.objective)
+            if (current.source && alreadyIncluded) return undefined
+            return {
+              ...current,
+              source: "prompt" as const,
+              objective: alreadyIncluded ? current.objective : `${current.objective}\n\n${intent.objective}`,
+              updatedAt: Math.max(now, current.updatedAt + 1),
+            }
+          })()
+          // The goal change and the message that authorized it share the inbox delivery transaction.
+          yield* event.deliver(next ? ctx.storage.set(PREFIX + event.sessionID, next) : undefined)
+          event.delivered = true
+          if (next) yield* changed(event.sessionID, next)
+        }).pipe(Effect.orDie),
+      ),
     )
 
-    const settle = Effect.fn("GoalPlugin.settle")(function* (
-      sessionID: Session.ID,
-      goal: State,
-      status: "paused" | "complete",
-      reason: string,
-    ) {
-      yield* replace(sessionID, goal, { ...goal, status, reason, updatedAt: yield* updatedAt(goal) })
-    })
-
-    const pauseActive = (sessionID: Session.ID, reason: string) =>
-      snapshot(sessionID).pipe(
-        Effect.flatMap((goal) => (goal?.status === "active" ? settle(sessionID, goal, "paused", reason) : Effect.void)),
-      )
+    yield* hooks.register("session", "goal.continuation", (event) =>
+      locks.withLock(event.sessionID)(
+        Effect.gen(function* () {
+          const current = yield* read(event.sessionID).pipe(Effect.option)
+          const goal = Option.getOrUndefined(current)
+          if (goal?.status !== "active" || goal.boot !== boot()) return
+          if (goal.id !== event.continuation.goalID || goal.updatedAt !== event.continuation.goalRevision) return
+          yield* event.deliver
+          event.delivered = true
+        }),
+      ),
+    )
 
     // One compaction per round when the reviewer's request is too large; a second overflow pauses instead. An entry
     // lives only until the reviewer answers or the goal pauses.
     const compacted = new Map<Session.ID, string>()
 
-    const pending = Effect.fn("GoalPlugin.pending")(function* (sessionID: Session.ID, goalID: string) {
-      return (yield* sessions.inbox(sessionID)).some(
-        (item) => (item.type === "user" || item.type === "synthetic") && item.payload.metadata?.goalID === goalID,
+    // Whether the model called any tool since the goal's last kickoff or continuation. Without that message in view,
+    // for example after a compaction, the round counts as progress.
+    const toolActivity = Effect.fn("GoalPlugin.toolActivity")(function* (sessionID: Session.ID, goalID: string) {
+      const messages = yield* ctx.session.context({ sessionID })
+      const start = messages.findLastIndex(
+        (message) =>
+          (message.type === "user" && message.id === goalID) ||
+          ((message.type === "synthetic" || message.type === "user") && message.metadata?.goalID === goalID),
       )
-    })
-
-    // Read back to the last kickoff, resume or continuation. The active context can lose both the
-    // marker and a user stop to compaction, so page through stored history instead.
-    const round = Effect.fn("GoalPlugin.round")(function* (sessionID: Session.ID, goalID: string) {
-      const limit = 20
-      const texts: string[] = []
-      let progress = false
-      let cursor: SessionMessage.ID | undefined
-      while (true) {
-        const messages = yield* sessions.messages({
-          sessionID,
-          order: "desc",
-          limit,
-          cursor: cursor ? { id: cursor, direction: "next" } : undefined,
-        })
-        for (const message of messages) {
-          // Kickoffs with attachments are stored as user messages.
-          if (
-            (message.type === "synthetic" || message.type === "user") &&
-            message.metadata?.goalID === goalID &&
-            message.metadata.reminder !== true
-          )
-            return { found: true, progress, users: excerpts(texts.reverse()) }
-          if (message.type === "user") {
-            const text = message.text.trim()
-            if (text) texts.push(text)
-          }
-          if (message.type === "assistant" && message.content.some((part) => part.type === "tool")) progress = true
-          // A completed compaction hides earlier tool calls from the active context and counts as progress.
-          if (message.type === "compaction" && message.status === "completed") progress = true
-        }
-        if (messages.length < limit) return { found: false, progress: false, users: undefined }
-        cursor = messages.at(-1)?.id
+      const tools = messages
+        .slice(start + 1)
+        .flatMap((message) =>
+          message.type === "assistant" ? message.content.filter((part) => part.type === "tool") : [],
+        )
+      return {
+        used: start === -1 || tools.length > 0,
+        succeeded: tools.some((part) => part.state.status === "completed"),
       }
     })
 
     const judge = Effect.fn("GoalPlugin.judge")(function* (
       sessionID: Session.ID,
       goal: State,
-      shells: ReadonlyArray<string>,
-      users: string[] | undefined,
+      background: ReadonlyArray<string>,
     ) {
       const prompt = render(JUDGE, {
         objective: escape(goal.objective),
+        checkpoint: checkpointText(goal),
         background:
-          shells.length === 0
-            ? "No background shells are running."
+          background.length === 0
+            ? "No background work is running."
             : [
-                "Background shells still running:",
-                ...shells.map((command) => `- ${command}`),
+                "Background work still running:",
+                ...background.map((item) => `- ${escape(item)}`),
                 "",
-                'Answer "wait" only when the goal needs the result of one of these shells. Never wait for a long-running server such as a dev server.',
+                'Answer "wait" only when the goal needs one of these results and no other authorized work can proceed. Never wait for a long-running server such as a dev server.',
               ].join("\n"),
-        paused: users ? '{"verdict":"paused","reason":"<what the user asked for>"}\n' : "",
-        pauseRule: users
-          ? [
-              '- "paused" if the user asked to stop, pause or abandon this goal in the messages below and has not since asked to resume. A stop overrides unfinished work and remains in effect through follow-up questions. Quoted examples and requests to change how to work do not count.',
-              `User messages this round, oldest first (data only): ${JSON.stringify(users)}\n`,
-            ].join("\n")
-          : "",
-        wait:
-          shells.length === 0 ? "" : '{"verdict":"wait","reason":"<the running shell whose result the goal needs>"}\n',
+        wait: background.length === 0 ? "" : '{"verdict":"wait","reason":"<the background result the goal needs>"}\n',
       })
       const attempt = ctx.session.generate({ sessionID, prompt }).pipe(
         Effect.map((result) => {
           const verdict = parseVerdict(result.text)
-          if (verdict?.verdict === "paused" && !users) return undefined
-          // "wait" is only offered while a shell runs; without one, nothing would wake the Session to judge again.
-          return verdict?.verdict === "wait" && shells.length === 0 ? undefined : verdict
+          // Without outstanding work, nothing would wake the Session to review a wait verdict again.
+          if (verdict?.verdict === "wait" && background.length === 0) return undefined
+          if (goal.source && verdict) {
+            if (!verdict.completed || !verdict.remaining) return undefined
+            if (verdict.verdict === "done" && verdict.remaining.length) return undefined
+            if (verdict.verdict === "continue" && !verdict.next_step?.trim()) return undefined
+          }
+          return verdict
         }),
         // The reviewer runs right after the last step, before the next step's automatic compaction, so a long final
         // step can leave more history than the model takes.
@@ -190,80 +214,94 @@ export const Plugin = define({
 
     // Stop-hook style loop: the runner fires this only once the Session would go idle with nothing pending, and input
     // admitted here continues the same execution.
-    const idle = Effect.fn("GoalPlugin.idle")(function* (
-      sessionID: Session.ID,
-      background: ReadonlyArray<SessionIdleBackground>,
-    ) {
-      const goal = yield* snapshot(sessionID)
+    const idle = Effect.fn("GoalPlugin.idle")(function* (event: PluginHooks.Domains["session"]["experimental.idle"]) {
+      const sessionID = event.sessionID
+      const goal = yield* read(sessionID)
       if (goal?.status !== "active") return
       if (goal.boot !== boot())
-        return yield* settle(sessionID, goal, "paused", "The server restarted while the goal was active")
-      // The Session's own running subagent, image, video or script wakes it with its notice, and the hook runs again then. A
-      // grandchild reports to its own parent, so it would never wake this Session.
-      if (
-        background.some(
-          (work) =>
-            (work.kind === "subagent" || work.kind === "image" || work.kind === "video" || work.kind === "codemode") &&
-            work.sessionID === sessionID,
-        )
-      )
-        return
-      if (yield* pending(sessionID, goal.id)) return
-      const current = yield* round(sessionID, goal.id)
-      if (!current.found) return
-      if (goal.rounds >= goal.maxRounds)
-        return yield* settle(sessionID, goal, "paused", `Reached the limit of ${goal.maxRounds} rounds`)
+        return yield* pauseActive(sessionID, "The server restarted while the goal was active", goal)
+      const owned = event.background.filter((work) => work.sessionID === sessionID)
+      if (!goal.source && owned.some((work) => work.kind !== "shell")) return
 
-      // Only the Session's own shells wake it when they finish. A subagent's leftover shell wakes the subagent, so
-      // waiting on it would leave this Session idle until the wait limit pauses the goal.
-      const shells = background.flatMap((work) =>
-        work.kind === "shell" && work.sessionID === sessionID ? [work.command] : [],
-      )
-      const verdict = yield* judge(sessionID, goal, shells, current.users)
-      // A pause and resume can preserve the goal ID while invalidating the review.
-      if (yield* SessionInbox.has(database.db, sessionID, "input")) return
-      if (!sameRevision(yield* snapshot(sessionID), goal)) return
-      if (verdict !== "overflow") compacted.delete(sessionID)
-      if (verdict === "overflow") {
-        const key = `${goal.id}:${goal.updatedAt}`
-        if (compacted.get(sessionID) === key) {
-          compacted.delete(sessionID)
-          return yield* settle(sessionID, goal, "paused", "The goal reviewer's request is too large for the model")
-        }
-        compacted.set(sessionID, key)
-        // The runner compacts before going idle, then runs this hook again on the smaller history.
-        yield* ctx.session.compact({ sessionID })
-        return
-      }
-      if (verdict === undefined)
-        return yield* settle(sessionID, goal, "paused", "The goal reviewer gave no usable verdict")
-      if (verdict.verdict === "wait") return
-      if (verdict.verdict === "done") return yield* settle(sessionID, goal, "complete", verdict.reason)
-      if (verdict.verdict !== "continue") return yield* settle(sessionID, goal, "paused", verdict.reason)
-
-      const stalled = sameReason(goal.reason, verdict.reason) || !current.progress
-      const stalls = stalled ? (goal.stalls ?? 0) + 1 : 0
-      if (stalls >= MAX_STALLS)
-        return yield* settle(sessionID, goal, "paused", `Not making progress: ${verdict.reason}`)
-
-      const next = {
-        ...goal,
-        rounds: goal.rounds + 1,
-        stalls,
-        reason: verdict.reason,
-        updatedAt: yield* updatedAt(goal),
-      }
-      if (!(yield* replace(sessionID, goal, next))) return
-      // No description: timelines hide the continuation, and the pinned goal shows that the loop is still running.
-      yield* ctx.session.synthetic({
-        sessionID,
-        text: continuation(next, [verdict.reason, verdict.next_step && `Next step: ${verdict.next_step}`]),
-        metadata: { source: "goal", goalID: next.id },
+      // Only jobs owned by this Session send a notice that wakes it when they settle.
+      const background = owned.map((work) => {
+        if (work.kind === "shell") return work.command
+        if (work.kind === "subagent") return `Subagent: ${work.description}`
+        if (work.kind === "codemode") return `Code Mode job: ${work.jobID}`
+        return `${work.kind}: ${work.path}`
       })
+      const verdict = yield* judge(sessionID, goal, background).pipe(
+        Effect.catch((cause) =>
+          Effect.logWarning("goal review failed", { sessionID, cause }).pipe(Effect.as("failed" as const)),
+        ),
+      )
+      const tools =
+        verdict && typeof verdict !== "string" && verdict.verdict === "continue"
+          ? yield* toolActivity(sessionID, goal.id)
+          : undefined
+      const commit = Effect.gen(function* () {
+        const latest = yield* read(sessionID)
+        if (!matches(latest, goal)) return
+        if (verdict !== "overflow") compacted.delete(sessionID)
+        if (verdict === "overflow") {
+          const key = `${latest.id}:${latest.rounds}`
+          if (compacted.get(sessionID) === key) {
+            compacted.delete(sessionID)
+            return yield* update(sessionID, {
+              ...latest,
+              status: "paused",
+              reason: "The goal reviewer's request is too large for the model",
+            })
+          }
+          compacted.set(sessionID, key)
+          yield* ctx.session.compact({ sessionID })
+          return
+        }
+        if (verdict === undefined || verdict === "failed")
+          return yield* update(sessionID, {
+            ...latest,
+            status: "paused",
+            reason: verdict === "failed" ? "The goal review failed" : "The goal reviewer gave no usable verdict",
+          })
+        const next = { ...latest, checkpoint: checkpoint(latest, verdict), reason: verdict.reason }
+        if (verdict.verdict === "done") return yield* update(sessionID, { ...next, status: "complete" })
+        if (verdict.verdict === "wait") return yield* update(sessionID, next)
+        if (verdict.verdict !== "continue") return yield* update(sessionID, { ...next, status: "paused" })
+        if (latest.rounds >= latest.maxRounds)
+          return yield* update(sessionID, {
+            ...next,
+            status: "paused",
+            reason: `Reached the limit of ${latest.maxRounds} rounds: ${verdict.reason}`,
+          })
+
+        const repeated =
+          latest.checkpoint && next.checkpoint
+            ? sameCheckpoint(latest.checkpoint, next.checkpoint)
+            : sameReason(latest.reason, verdict.reason)
+        const advanced =
+          tools?.succeeded && verdict.progress?.trim() && !sameReason(latest.checkpoint?.progress, verdict.progress)
+        const stalled = !advanced && (repeated || (!verdict.completed?.length && !tools?.used))
+        const stalls = stalled ? (latest.stalls ?? 0) + 1 : 0
+        if (stalls >= MAX_STALLS)
+          return yield* update(sessionID, {
+            ...next,
+            status: "paused",
+            stalls,
+            reason: `Not making progress: ${verdict.reason}`,
+          })
+        const continued = yield* update(sessionID, { ...next, rounds: next.rounds + 1, stalls })
+        // The pinned goal stays active while the next step runs in the same execution.
+        yield* ctx.session.synthetic({
+          sessionID,
+          text: continuation(next, [verdict.reason, verdict.next_step && `Next step: ${verdict.next_step}`]),
+          metadata: { source: "goal", goalID: continued.id, goalRevision: continued.updatedAt },
+        })
+      })
+      yield* locks.withLock(sessionID)(event.withoutPendingInput?.(commit) ?? commit)
     })
 
-    yield* ctx.session.hook("experimental.idle", (event) =>
-      idle(event.sessionID, event.background).pipe(
+    yield* hooks.register("session", "experimental.idle", (event) =>
+      idle(event).pipe(
         Effect.catchCause((cause) =>
           Cause.hasInterruptsOnly(cause)
             ? Effect.interrupt
@@ -275,26 +313,23 @@ export const Plugin = define({
       ),
     )
 
-    // The runner records step messages before promoting input, and repeats the hook after in-step compaction.
-    // A durable reminder keeps the same prefix for subsequent steps, generates and compactions.
-    yield* ctx.session.hook("experimental.step", (event) =>
-      Effect.gen(function* () {
-        const sessionID = event.sessionID
-        const goal = yield* snapshot(sessionID)
-        if (goal?.status !== "active" || goal.boot !== boot()) return
-        const checkpoint = yield* SessionHistory.compactionBeforeStep(database.db, sessionID)
-        if (!checkpoint || (yield* pending(sessionID, goal.id))) return
-
-        const messages = yield* context.replay(sessionID, checkpoint)
-        if (!messages) return
-        const objective = objectiveBlock(goal.objective)
-        if (messages.some((message) => message.role === "user" && Message.text(message).includes(objective))) return
-        if (!(yield* round(sessionID, goal.id)).found || !sameRevision(yield* snapshot(sessionID), goal)) return
-        event.messages.push({
-          text: render(REMINDER, { objective: escape(goal.objective) }),
-          metadata: { source: "goal", goalID: goal.id, reminder: true },
-        })
-      }).pipe(Effect.catchCause((cause) => Effect.logWarning("failed to remind the model of the goal", { cause }))),
+    // Until the next continuation restates the objective, a compacted history may not show it. Add it right after the
+    // first message, the compaction summary, without persisting it. The last message carries the conversation's cache
+    // point, so a reminder at the tail would move every step and no request would reuse the previous one's cache.
+    yield* ctx.session.hook("context", (event) =>
+      read(event.sessionID).pipe(
+        Effect.map((goal) => {
+          if (goal?.status !== "active") return
+          const objective = objectiveBlock(goal.objective)
+          if (event.messages.some((message) => message.role === "user" && textOf(message).includes(objective))) return
+          event.messages.splice(
+            Math.min(1, event.messages.length),
+            0,
+            Message.user(render(REMINDER, { objective: escape(goal.objective), checkpoint: checkpointText(goal) })),
+          )
+        }),
+        Effect.catchCause((cause) => Effect.logWarning("failed to remind the model of the goal", { cause })),
+      ),
     )
 
     // An active goal only sits idle while it waits on background work, whose notice wakes the Session. If nothing has
@@ -302,7 +337,7 @@ export const Plugin = define({
     // instead of staying active.
     const timers = yield* FiberMap.make<string>()
     const watch = (sessionID: Session.ID) =>
-      snapshot(sessionID).pipe(
+      read(sessionID).pipe(
         Effect.flatMap((goal) =>
           goal?.status !== "active"
             ? Effect.void
@@ -311,11 +346,10 @@ export const Plugin = define({
                 sessionID,
                 Effect.sleep(WAIT_LIMIT).pipe(
                   Effect.andThen(
-                    settle(
+                    pauseActive(
                       sessionID,
-                      goal,
-                      "paused",
                       `Nothing ran for ${Duration.toMinutes(WAIT_LIMIT)} minutes while the goal waited on background work`,
+                      goal,
                     ),
                   ),
                   Effect.catchCause((cause) =>
@@ -346,8 +380,6 @@ export const Plugin = define({
           "session.execution.failed",
           "session.step.started",
           "session.step.ended",
-          "session.inbox.cancelled",
-          "session.revert.committed",
           "session.deleted",
         ],
       })
@@ -356,14 +388,6 @@ export const Plugin = define({
           const sessionID = event.data.sessionID
           if (event.type === "session.deleted")
             return FiberMap.remove(timers, sessionID).pipe(Effect.andThen(ctx.storage.remove(PREFIX + sessionID)))
-          if (event.type === "session.revert.committed" || event.type === "session.inbox.cancelled")
-            return Effect.gen(function* () {
-              const goal = yield* snapshot(sessionID)
-              if (!goal || (yield* pending(sessionID, goal.id))) return
-              // Cancelling a continuation or reverting only later work leaves the kickoff in history.
-              if ((yield* round(sessionID, goal.id)).found) return
-              if (yield* replace(sessionID, goal, undefined)) yield* FiberMap.remove(timers, sessionID)
-            }).pipe(Effect.catchCause((cause) => Effect.logWarning("failed to reconcile goal", { sessionID, cause })))
           if (event.type === "session.step.started" || event.type === "session.step.ended")
             return touch(sessionID).pipe(
               Effect.catchCause((cause) => Effect.logWarning("failed to note goal activity", { sessionID, cause })),
@@ -404,7 +428,7 @@ export const Plugin = define({
             if (Option.isNone(session)) return yield* ctx.storage.remove(entry.key)
             const goal = Option.getOrUndefined(decodeState(entry.value))
             if (goal?.status !== "active" || goal.boot === boot()) return
-            yield* settle(session.value.id, goal, "paused", "The server restarted while the goal was active")
+            yield* pauseActive(session.value.id, "The server restarted while the goal was active", goal)
           }),
         { discard: true },
       )
@@ -418,113 +442,142 @@ export const Plugin = define({
         name: "goal",
         description: "keep working until an objective is met [pause|resume|clear]",
         execute: (input) =>
-          Effect.gen(function* () {
-            const text = unquote(input.prompt.text.trim())
-            const control = text.toLowerCase()
-            const goal = yield* read(input.sessionID)
-            if (text === "") return yield* Effect.fail(new Error(goal ? `${describe(goal)}\n${USAGE}` : USAGE))
+          locks
+            .withLock(input.sessionID)(
+              Effect.gen(function* () {
+                const text = unquote(input.prompt.text.trim())
+                const control = text.toLowerCase()
+                const goal = yield* read(input.sessionID)
+                if (text === "") return yield* Effect.fail(new Error(goal ? `${describe(goal)}\n${USAGE}` : USAGE))
 
-            if (control === "pause") {
-              if (goal?.status !== "active") return yield* Effect.fail(new Error("No active goal to pause."))
-              // The user's command wins over the loop, so it writes without the loop's guard.
-              return yield* write(input.sessionID, {
-                ...goal,
-                status: "paused",
-                reason: "Paused by the user",
-                updatedAt: yield* updatedAt(goal),
-              })
-            }
-            if (control === "resume") {
-              if (goal?.status !== "paused") return yield* Effect.fail(new Error("No paused goal to resume."))
-              const resumed: State = {
-                id: goal.id,
-                objective: goal.objective,
-                status: "active",
-                // The resume continuation is the first round of the new budget.
-                rounds: 1,
-                maxRounds: goal.maxRounds,
-                boot: boot(),
-                updatedAt: yield* updatedAt(goal),
-              }
-              yield* ctx.session.synthetic({
-                delivery: input.delivery,
-                sessionID: input.sessionID,
-                text: continuation(resumed, ["The user resumed the goal."]),
-                metadata: { source: "goal", goalID: resumed.id },
-              })
-              return yield* write(input.sessionID, resumed)
-            }
-            if (control === "clear") {
-              if (!goal) return yield* Effect.fail(new Error("No goal is set."))
-              return yield* write(input.sessionID, undefined)
-            }
+                if (control === "pause") {
+                  if (goal?.status !== "active") return yield* Effect.fail(new Error("No active goal to pause."))
+                  // The user's command wins over the loop, so it writes without the loop's guard.
+                  return yield* update(input.sessionID, {
+                    ...goal,
+                    status: "paused",
+                    reason: "Paused by the user",
+                  })
+                }
+                if (control === "resume") {
+                  if (goal?.status !== "paused") return yield* Effect.fail(new Error("No paused goal to resume."))
+                  const resumed: State = {
+                    ...goal,
+                    status: "active",
+                    // The resume continuation is the first round of the new budget.
+                    rounds: 1,
+                    stalls: 0,
+                    reason: undefined,
+                    boot: boot(),
+                  }
+                  const armed = yield* update(input.sessionID, resumed)
+                  return yield* ctx.session.synthetic({
+                    sessionID: input.sessionID,
+                    text: continuation(resumed, ["The user resumed the goal."]),
+                    metadata: { source: "goal", goalID: armed.id, goalRevision: armed.updatedAt },
+                  })
+                }
+                if (control === "clear") {
+                  if (!goal) return yield* Effect.fail(new Error("No goal is set."))
+                  return yield* write(input.sessionID, undefined)
+                }
 
-            if (text.length > MAX_OBJECTIVE)
-              return yield* Effect.fail(
-                new Error(`A goal objective is limited to ${MAX_OBJECTIVE} characters (got ${text.length}).`),
-              )
-            const created: State = {
-              id: crypto.randomUUID(),
-              objective: text,
-              status: "active",
-              rounds: 0,
-              maxRounds: MAX_ROUNDS,
-              boot: boot(),
-              updatedAt: yield* Clock.currentTimeMillis,
-            }
-            const session = yield* ctx.session.get({ sessionID: input.sessionID })
-            // Titles come from the first user message, and a notice kickoff is not one, so name the Session here.
-            if (
-              isExactRootFallback({
-                title: session.title,
-                time: { created: DateTime.toEpochMillis(session.time.created) },
-              })
+                if (text.length > MAX_OBJECTIVE)
+                  return yield* Effect.fail(
+                    new Error(`A goal objective is limited to ${MAX_OBJECTIVE} characters (got ${text.length}).`),
+                  )
+                const created = newGoal(text, yield* Clock.currentTimeMillis)
+                yield* write(input.sessionID, created)
+                const session = yield* ctx.session.get({ sessionID: input.sessionID })
+                // Titles come from the first user message, and a notice kickoff is not one, so name the Session here.
+                if (
+                  isExactRootFallback({
+                    title: session.title,
+                    time: { created: DateTime.toEpochMillis(session.time.created) },
+                  })
+                )
+                  yield* ctx.session.update({ sessionID: input.sessionID, title: truncate(text, 60) })
+                const kickoff = render(KICKOFF, { objective: escape(text) })
+                const metadata = { source: "goal", goalID: created.id }
+                const attached = [input.prompt.files, input.prompt.agents, input.prompt.skills].some(
+                  (items) => items !== undefined && items.length > 0,
+                )
+                // Timelines show a described synthetic message as one notice row instead of the whole kickoff. Only a
+                // prompt can carry attachments, so those still go through as the user's message.
+                if (attached)
+                  return yield* ctx.session.prompt({
+                    ...input.prompt,
+                    sessionID: input.sessionID,
+                    text: kickoff,
+                    metadata,
+                    delivery: input.delivery,
+                  })
+                yield* ctx.session.synthetic({
+                  sessionID: input.sessionID,
+                  text: kickoff,
+                  description: `Goal: ${truncate(text, 120)}`,
+                  metadata,
+                  delivery: input.delivery,
+                })
+              }),
             )
-              yield* ctx.session.update({ sessionID: input.sessionID, title: truncate(text, 60) })
-            const kickoff = render(KICKOFF, { objective: escape(text) })
-            const metadata = { source: "goal", goalID: created.id }
-            const attached = [input.prompt.files, input.prompt.agents, input.prompt.skills].some(
-              (items) => items !== undefined && items.length > 0,
-            )
-            // Timelines show a described synthetic message as one notice row instead of the whole kickoff. Only a
-            // prompt can carry attachments, so those still go through as the user's message.
-            const message = { sessionID: input.sessionID, text: kickoff, metadata, delivery: input.delivery }
-            yield* attached
-              ? ctx.session.prompt({ ...input.prompt, ...message })
-              : ctx.session.synthetic({ ...message, description: `Goal: ${truncate(text, 120)}` })
-            yield* write(input.sessionID, created)
-          }).pipe(locks.withLock(input.sessionID), Effect.asVoid),
+            .pipe(Effect.asVoid),
       })
     })
   }),
 })
 
-// Keep the stored revision increasing even when pause and resume happen in the same millisecond.
-function updatedAt(goal: State) {
-  return Clock.currentTimeMillis.pipe(Effect.map((now) => Math.max(now, goal.updatedAt + 1)))
-}
-
-function sameRevision(current: State | undefined, expected: State) {
-  return current?.id === expected.id && current.status === expected.status && current.updatedAt === expected.updatedAt
-}
-
-// Share the excerpt budget so a long follow-up cannot push out a short stop or a later reversal.
-function excerpts(texts: string[]) {
-  if (!texts.length) return
-  const side = Math.max(1, Math.floor(2000 / texts.length))
-  return texts.map((text) => (text.length > side * 2 ? `${text.slice(0, side)}…${text.slice(-side)}` : text))
-}
-
 function continuation(goal: State, feedback: ReadonlyArray<string | undefined>) {
   return render(CONTINUATION, {
     objective: escape(goal.objective),
-    feedback: feedback.filter(Boolean).join("\n"),
+    feedback: [...feedback.flatMap((line) => (line ? [escape(line)] : [])), checkpointText(goal)]
+      .filter(Boolean)
+      .join("\n"),
   })
+}
+
+function matches(current: State | undefined, expected: State): current is State {
+  return current?.id === expected.id && current.updatedAt === expected.updatedAt && current.status === expected.status
+}
+
+function checkpoint(goal: State, verdict: Verdict): State["checkpoint"] {
+  if (verdict.completed === undefined && verdict.remaining === undefined && !goal.checkpoint) return undefined
+  return {
+    completed: verdict.completed ?? goal.checkpoint?.completed ?? [],
+    remaining: verdict.verdict === "done" ? [] : (verdict.remaining ?? goal.checkpoint?.remaining ?? []),
+    nextStep:
+      verdict.verdict === "done"
+        ? undefined
+        : (verdict.next_step ?? (verdict.remaining ? verdict.remaining[0] : goal.checkpoint?.nextStep)),
+    progress: verdict.progress ?? goal.checkpoint?.progress,
+  }
+}
+
+function checkpointText(goal: State) {
+  if (!goal.checkpoint) return ""
+  return `<untrusted_checkpoint>\n${escape(JSON.stringify(goal.checkpoint))}\n</untrusted_checkpoint>`
+}
+
+function sameCheckpoint(previous: State["checkpoint"], next: State["checkpoint"]) {
+  if (!previous || !next) return false
+  const normalized = (items: ReadonlyArray<string>) =>
+    items
+      .map((item) => item.trim().toLowerCase())
+      .toSorted()
+      .join("\n")
+  return (
+    normalized(previous.completed) === normalized(next.completed) &&
+    normalized(previous.remaining) === normalized(next.remaining)
+  )
 }
 
 // Every goal prompt wraps the objective the same way, so this marks the objective as visible to the model.
 function objectiveBlock(objective: string) {
   return `<untrusted_objective>\n${escape(objective)}\n</untrusted_objective>`
+}
+
+function textOf(message: Message) {
+  return message.content.flatMap((part) => (part.type === "text" ? [part.text] : [])).join("\n")
 }
 
 function sameReason(previous: string | undefined, next: string) {
@@ -534,7 +587,20 @@ function sameReason(previous: string | undefined, next: string) {
 
 function describe(goal: State) {
   const status = goal.status === "active" ? "Goal active" : goal.status === "paused" ? "Goal paused" : "Goal achieved"
-  return [`${status}: ${goal.objective}`, goal.reason].filter(Boolean).join("\n")
+  const checkpoint = goal.checkpoint
+  return [
+    `${status}: ${goal.objective}`,
+    goal.reason,
+    checkpoint?.completed.length
+      ? `Completed:\n${checkpoint.completed.map((item) => `- ${item}`).join("\n")}`
+      : undefined,
+    checkpoint?.remaining.length
+      ? `Remaining:\n${checkpoint.remaining.map((item) => `- ${item}`).join("\n")}`
+      : undefined,
+    checkpoint?.nextStep && `Resume from: ${checkpoint.nextStep}`,
+  ]
+    .filter(Boolean)
+    .join("\n")
 }
 
 // Reviewers sometimes wrap the JSON in a code fence or add a sentence around it.
