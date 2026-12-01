@@ -12,6 +12,7 @@ import { Command } from "../../command.js"
 import { Config } from "../../config.js"
 import { Location } from "../../location.js"
 import { Session } from "../../session.js"
+import { SessionPrompt } from "../../session/prompt.js"
 import { SubagentJob } from "../../session/subagent-job.js"
 import { ShellSelect } from "../../shell/select.js"
 import { FSUtil } from "@opencode/util/fs-util"
@@ -81,12 +82,14 @@ export const Plugin = define({
                     agent: selected.id,
                     model: model ?? selected.info?.model ?? parent.model,
                   })
-                  yield* sessions.prompt({
-                    ...input.prompt,
-                    sessionID: child.id,
-                    text: ["You are a subagent spawned by another session.", text].join("\n"),
-                    resume: false,
-                  })
+                  yield* sessions
+                    .prompt({
+                      ...input.prompt,
+                      sessionID: child.id,
+                      text: ["You are a subagent spawned by another session.", text].join("\n"),
+                      resume: false,
+                    })
+                    .pipe(Effect.provideService(SessionPrompt.Internal, true))
                   const recovery = {
                     kind: "subagent" as const,
                     parentSessionID: parent.id,
