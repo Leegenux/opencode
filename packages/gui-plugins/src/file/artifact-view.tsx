@@ -73,6 +73,12 @@ type MediaProps = {
   onError: (content: FileContent) => void
 }
 
+type PreviewScroll = {
+  setViewport: (element: HTMLDivElement) => void
+  handleScroll: (event: Event & { currentTarget: HTMLDivElement }) => void
+  requestRestore: VoidFunction
+}
+
 export default function ArtifactView(props: {
   session: MountedSession
   screen: SessionScreen
@@ -80,6 +86,7 @@ export default function ArtifactView(props: {
   content: FileContent
   cacheKey?: string
   source: JSX.Element
+  previewScroll: PreviewScroll
 }) {
   const ctx = usePlugin()
   const locale = ctx.locale
@@ -147,6 +154,8 @@ export default function ArtifactView(props: {
       fallback={<ArtifactMermaid text={props.content.content} cacheKey={props.cacheKey} />}
     >
       <div
+        ref={props.previewScroll.setViewport}
+        onScroll={props.previewScroll.handleScroll}
         data-slot="artifact-document-stage"
         data-kind="markdown"
         data-file-find="document"
@@ -161,6 +170,7 @@ export default function ArtifactView(props: {
           path={props.path}
           text={props.content.content}
           cacheKey={props.cacheKey}
+          onResize={props.previewScroll.requestRestore}
         />
       </div>
     </Show>
@@ -205,9 +215,9 @@ export default function ArtifactView(props: {
             <ArtifactFrame path={props.path} content={props.content} kind={kind() === "pdf" ? "pdf" : "html"} />
           </Match>
           <Match when={kind() === "font"}>
-            <ArtifactFont path={props.path} content={props.content} />
+            <ArtifactFont path={props.path} content={props.content} scroll={props.previewScroll} />
           </Match>
-          <Match when={table()}>{(parsed) => <ArtifactTable parsed={parsed()} />}</Match>
+          <Match when={table()}>{(parsed) => <ArtifactTable parsed={parsed()} scroll={props.previewScroll} />}</Match>
           <Match when={kind() === "markdown" || kind() === "mermaid"}>{rendered()}</Match>
           {/* Keyed, so another viewer for the file mounts with bytes of its own. */}
           <Match when={viewer()} keyed>
@@ -740,7 +750,13 @@ function ArtifactFrame(props: { path: string; content: FileContent; kind: "pdf" 
   )
 }
 
-function ArtifactMarkdown(props: { session: MountedSession; path: string; text: string; cacheKey?: string }) {
+function ArtifactMarkdown(props: {
+  session: MountedSession
+  path: string
+  text: string
+  cacheKey?: string
+  onResize: VoidFunction
+}) {
   const ctx = usePlugin()
   const links = ctx.links
   const parent = useMarkdown()
@@ -749,6 +765,10 @@ function ArtifactMarkdown(props: { session: MountedSession; path: string; text: 
   // Absolute references bypass the file's directory; relative ones resolve against it.
   const resolve = (href: string) => (/^([a-z]:)?\//i.test(href) ? href : (resolveArtifactPath(dir(), href) ?? href))
   const split = createMemo(() => splitFrontmatter(props.text))
+  let content: HTMLDivElement | undefined
+
+  // The Markdown worker and images can grow the document after the viewport mounts.
+  createResizeObserver(() => content, () => props.onResize())
 
   return (
     <MarkdownProvider
@@ -757,7 +777,7 @@ function ArtifactMarkdown(props: { session: MountedSession; path: string; text: 
       localFileExists={(href) => untrack(() => links.exists({ href, base: dir(), session: props.session }))}
     >
       <div data-slot="artifact-markdown-page" data-component="document-surface">
-        <div data-slot="artifact-markdown-content">
+        <div ref={content} data-slot="artifact-markdown-content">
           <Show when={split().properties}>{(properties) => <ArtifactProperties properties={properties()} />}</Show>
           <Markdown text={split().body} cacheKey={props.cacheKey} />
         </div>
@@ -827,7 +847,7 @@ function ArtifactMermaid(props: { text: string; cacheKey?: string }) {
   )
 }
 
-function ArtifactTable(props: { parsed: ReturnType<typeof parseDelimited> }) {
+function ArtifactTable(props: { parsed: ReturnType<typeof parseDelimited>; scroll: PreviewScroll }) {
   const ctx = usePlugin()
   const controller = new AbortController()
   onCleanup(() => controller.abort())
@@ -844,7 +864,13 @@ function ArtifactTable(props: { parsed: ReturnType<typeof parseDelimited> }) {
   }
 
   return (
-    <div class="min-h-0 flex-1 overflow-auto" data-scrollable data-file-find="document">
+    <div
+      ref={props.scroll.setViewport}
+      onScroll={props.scroll.handleScroll}
+      class="min-h-0 flex-1 overflow-auto"
+      data-scrollable
+      data-file-find="document"
+    >
       <table data-slot="artifact-table" class="min-w-full text-13-regular text-text-base">
         <thead>
           <tr>
@@ -902,10 +928,14 @@ function ArtifactTable(props: { parsed: ReturnType<typeof parseDelimited> }) {
 
 const specimenSizes = [12, 16, 24, 40, 64]
 
-function ArtifactFont(props: { path: string; content: FileContent }) {
+function ArtifactFont(props: { path: string; content: FileContent; scroll: PreviewScroll }) {
   const ctx = usePlugin()
   const source = createMediaSource(() => props.content)
   const family = createMemo(() => `artifact-${Math.random().toString(36).slice(2)}`)
+  let specimen: HTMLDivElement | undefined
+
+  // Loading the font can rewrap the specimen after the first restoration.
+  createResizeObserver(() => specimen, () => props.scroll.requestRestore())
 
   // The document's font set holds the face while it shows.
   createKeyed(source, (value) => {
@@ -918,6 +948,8 @@ function ArtifactFont(props: { path: string; content: FileContent }) {
 
   return (
     <div
+      ref={props.scroll.setViewport}
+      onScroll={props.scroll.handleScroll}
       data-slot="artifact-document-stage"
       data-kind="font"
       data-document-surface-inset
@@ -927,6 +959,7 @@ function ArtifactFont(props: { path: string; content: FileContent }) {
       data-scrollable
     >
       <div
+        ref={specimen}
         data-component="document-surface"
         class="flex min-h-full w-full flex-col gap-6 px-8 py-8"
         style={{ "font-family": `"${family()}"` }}
