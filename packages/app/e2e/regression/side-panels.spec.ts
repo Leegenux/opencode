@@ -369,6 +369,113 @@ test("recently closed list is hidden from the empty side panel while Mod+Shift+T
   await expect(panel.getByRole("tab", { name: "closed-00.ts" })).toHaveAttribute("aria-selected", "true")
 })
 
+test("Markdown previews keep their own scroll positions when switching session and file tabs", async ({ page }) => {
+  await page.setViewportSize({ width: 1440, height: 900 })
+  const directory = "C:/OpenCode/PreviewScroll"
+  const key = (id: string) => `local\u0000${base64Encode(directory)}/${id}`
+  const sections = Array.from({ length: 100 }, (_, index) => `Paragraph ${index + 1} of this document.`).join("\n\n")
+
+  await openSession(page, {
+    name: "PreviewScroll",
+    sessions: [
+      { id: "ses_preview_first", title: "First reading session" },
+      { id: "ses_preview_second", title: "Second reading session" },
+    ],
+    fileContent: (path) => ({ type: "text", content: `# ${path.split("/").at(-1)} preview\n\n${sections}` }),
+    seed: {
+      panes: { ses_preview_first: { review: true }, ses_preview_second: { review: true } },
+      storage: {
+        "opencode.global.dat:layout": {
+          sessionTabs: {
+            [key("ses_preview_first")]: { all: ["file://notes.md", "file://report.md"], active: "file://notes.md" },
+            [key("ses_preview_second")]: { all: ["file://notes.md"], active: "file://notes.md" },
+          },
+        },
+      },
+    },
+  })
+
+  const side = page.locator('[data-pane-content="side"]')
+
+  const fileTab = (name: string) => side.getByRole("tab", { name, exact: true })
+
+  const preview = (name: string) =>
+    side.locator('[data-slot="artifact-document-stage"][data-kind="markdown"]', {
+      has: page.getByRole("heading", { name: `${name} preview`, exact: true }),
+    })
+
+  const scroll = async (name: string, offset: number) => {
+    const document = preview(name)
+
+    await expect(fileTab(name)).toHaveAttribute("aria-selected", "true")
+    await expect(document.locator("[data-markdown-ready]")).toHaveCount(1)
+    await expect(document).toHaveJSProperty("scrollTop", 0)
+    await document.hover()
+    await page.mouse.wheel(0, offset)
+    await expect(document).toHaveJSProperty("scrollTop", offset)
+  }
+
+  const switchSession = async (title: string) => {
+    await page.locator("[data-titlebar-tab-slot]", { hasText: title }).click()
+    await expectSessionTitle(page, title)
+  }
+
+  await scroll("notes.md", 800)
+  await switchSession("Second reading session")
+  await scroll("notes.md", 1_200)
+  await switchSession("First reading session")
+  await expect(fileTab("notes.md")).toHaveAttribute("aria-selected", "true")
+  await expect(preview("notes.md")).toHaveJSProperty("scrollTop", 800)
+
+  await fileTab("report.md").click()
+  await scroll("report.md", 1_600)
+  await fileTab("notes.md").click()
+  await expect(preview("notes.md")).toHaveJSProperty("scrollTop", 800)
+  await fileTab("report.md").click()
+  await expect(preview("report.md")).toHaveJSProperty("scrollTop", 1_600)
+
+  await switchSession("Second reading session")
+  await expect(fileTab("notes.md")).toHaveAttribute("aria-selected", "true")
+  await expect(preview("notes.md")).toHaveJSProperty("scrollTop", 1_200)
+  await switchSession("First reading session")
+  await expect(fileTab("report.md")).toHaveAttribute("aria-selected", "true")
+  await expect(preview("report.md")).toHaveJSProperty("scrollTop", 1_600)
+})
+
+test("CSV previews restore their scroll when switching file tabs", async ({ page }) => {
+  await page.setViewportSize({ width: 1440, height: 900 })
+  const directory = "C:/OpenCode/TableScroll"
+  const key = `local\u0000${base64Encode(directory)}/ses_tablescroll`
+  const csv = ["Name,Value", ...Array.from({ length: 100 }, (_, index) => `Row ${index + 1},${index}`)].join("\n")
+
+  await openSession(page, {
+    name: "TableScroll",
+    fileContent: (path) => ({ type: "text", content: path.endsWith(".csv") ? csv : "# Notes preview" }),
+    seed: {
+      panes: { ses_tablescroll: { review: true } },
+      storage: {
+        "opencode.global.dat:layout": {
+          sessionTabs: { [key]: { all: ["file://rows.csv", "file://notes.md"], active: "file://rows.csv" } },
+        },
+      },
+    },
+  })
+
+  const side = page.locator('[data-pane-content="side"]')
+  const csvTab = side.getByRole("tab", { name: "rows.csv", exact: true })
+  const preview = side.locator('[data-file-find="document"]', { has: page.getByRole("table") })
+  await expect(csvTab).toHaveAttribute("aria-selected", "true")
+  await expect(preview.getByText("Row 100", { exact: true })).toBeAttached()
+  await preview.hover()
+  await page.mouse.wheel(0, 800)
+  await expect(preview).toHaveJSProperty("scrollTop", 800)
+
+  await side.getByRole("tab", { name: "notes.md", exact: true }).click()
+  await expect(side.getByRole("heading", { name: "Notes preview", exact: true })).toBeVisible()
+  await csvTab.click()
+  await expect(preview).toHaveJSProperty("scrollTop", 800)
+})
+
 test("Mod+F finds in Markdown and HTML previews with the code view's find bar", async ({ page }) => {
   await page.setViewportSize({ width: 1440, height: 900 })
   const directory = "C:/OpenCode/PreviewFind"
