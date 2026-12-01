@@ -15,6 +15,7 @@ import { Permission } from "../../permission.js"
 import { AbsolutePath } from "../../schema.js"
 import { Session } from "../../session.js"
 import type { SessionMessage } from "../../session/message.js"
+import { SessionPrompt } from "../../session/prompt.js"
 import { SessionSchema } from "../../session/schema.js"
 import { SubagentCompletion } from "../../session/subagent-completion.js"
 import { SubagentDepth } from "../../session/subagent-depth.js"
@@ -102,7 +103,9 @@ export const Plugin = {
     // Runs the child until it goes idle, stopping it when the script stops waiting.
     const drain = (childID: SessionSchema.ID, text: string): Effect.Effect<SessionMessage.Info | undefined, unknown> =>
       Effect.gen(function* () {
-        yield* sessions.prompt({ sessionID: childID, text, resume: false })
+        yield* sessions
+          .prompt({ sessionID: childID, text, resume: false })
+          .pipe(Effect.provideService(SessionPrompt.Internal, true))
         yield* sessions.resume(childID).pipe(Effect.onInterrupt(() => sessions.interrupt(childID)))
         const [last] = yield* sessions.messages({ sessionID: childID, limit: 1, order: "desc", type: "assistant" })
         if (last?.type === "assistant" && last.error !== undefined)
