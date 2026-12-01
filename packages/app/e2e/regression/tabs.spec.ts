@@ -398,6 +398,34 @@ for (const tabLayout of ["horizontal", "vertical"] as const) {
   })
 }
 
+test("the Windows session tab context menu accepts Rename over the draggable titlebar", async ({ page }) => {
+  await mockWorkspace(page, {
+    name: "Tabs",
+    sessions: [a],
+    seed: { settings: { appearance: { tabLayout: "horizontal" } } },
+  })
+  const path = sessionHref(a.id, "sidecar")
+  await page.goto(`/e2e/utils/windows-menu.html?${new URLSearchParams({ server: SERVER, path })}`)
+
+  const titlebar = page.locator('[data-slot="titlebar-v2"]')
+  const tab = titlebar.locator(`a[data-titlebar-tab-link][href="${path}"]`)
+  const title = tab.locator('[data-slot="tab-title"]')
+  const rename = page.getByRole("menuitem", { name: "Rename", exact: true })
+  const positioner = page.locator("[data-popper-positioner]").filter({ has: rename })
+
+  await expect(page.getByRole("textbox", { name: "Prompt", exact: true })).toBeEditable()
+  await expect(title).toHaveText(a.title)
+  await expect(titlebar).toHaveCSS("app-region", "drag")
+  await tab.click({ button: "right", position: { x: 24, y: 4 } })
+  // Chromium in a regular browser does not perform Electron's native caption hit testing.
+  await expect(positioner).toHaveCSS("app-region", "no-drag")
+  await expect(positioner).not.toHaveCSS("left", "0px")
+  await expect(positioner).toHaveCSS("transform", "none")
+  await rename.click({ position: { x: 80, y: 22 } })
+  await expect(title).toHaveAttribute("contenteditable", "plaintext-only")
+  await expect(title).toBeFocused()
+})
+
 test("a tab whose overlapping renames both fail shows its saved title again", async ({ page }) => {
   await mockWorkspace(page, { name: "Tabs", sessions: [a, b] })
   await page.goto(sessionHref(a.id))
