@@ -27,7 +27,7 @@ it.live("sends Code Mode opencode:// requests to the server's own router with th
       createRoutes({
         app: { version: "test-version" },
         database: { path: ":memory:" },
-        config: { project: false, directory: root.path },
+        config: { project: false, directory: root.path, content: '{"experimental":{"natural_goals":true}}' },
         models: { fetch: false },
         fs: { filewatcher: false },
         password: "secret",
@@ -50,6 +50,17 @@ it.live("sends Code Mode opencode:// requests to the server's own router with th
       ).then((response) => response.json()),
     )
     const parent = Schema.decodeUnknownSync(Schema.Struct({ data: Session.Info }))(created).data
+    const prompt = { text: "Keep working until the checks pass.", resume: false }
+    const submitted = yield* Effect.promise(() =>
+      handler(
+        new Request(`http://opencode.local/api/session/${parent.id}/prompt`, {
+          method: "POST",
+          headers: { "content-type": "application/json", authorization: `Basic ${btoa("opencode:secret")}` },
+          body: JSON.stringify(prompt),
+        }),
+      ).then((response) => response.json()),
+    )
+    expect(submitted.data.payload.metadata).toMatchObject({ "opencode.goal.intent": { type: "start" } })
     const locations = Context.get(app, LocationServiceMap.Service)
     const result = yield* Effect.gen(function* () {
       const permission = yield* Permission.Service
@@ -72,7 +83,12 @@ it.live("sends Code Mode opencode:// requests to the server's own router with th
               headers: { "content-type": "application/json" },
               body: JSON.stringify({ title: "child", parentID: (await (await fetch("opencode:///api/session/current")).json()).data.id }),
             })).json()
-            return [info.version, location.directory, child.data.title, child.data.parentID]`,
+            const internal = await (await fetch("opencode:///api/session/current/prompt", {
+              method: "POST",
+              headers: { "content-type": "application/json" },
+              body: JSON.stringify(${JSON.stringify(prompt)}),
+            })).json()
+            return [info.version, location.directory, child.data.title, child.data.parentID, internal.data.type, internal.data.payload.metadata ?? null]`,
         },
         {
           sessionID: parent.id,
@@ -86,6 +102,6 @@ it.live("sends Code Mode opencode:// requests to the server's own router with th
     }).pipe(Effect.provide(locations.get(Location.Ref.make({ directory: AbsolutePath.make(directory) }))))
 
     expect(result.output.error, result.output.output).toBeUndefined()
-    expect(JSON.parse(result.output.output)).toEqual(["test-version", directory, "child", parent.id])
+    expect(JSON.parse(result.output.output)).toEqual(["test-version", directory, "child", parent.id, "user", null])
   }),
 )

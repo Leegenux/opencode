@@ -96,6 +96,35 @@ describe("current session timeline rows", () => {
     ])
   })
 
+  test("keeps the goal the user set visible in Messages only", () => {
+    const source: SessionMessageInfo[] = [
+      {
+        id: "msg_goal",
+        type: "synthetic",
+        text: "Goal instructions",
+        description: "Goal: Run the checks",
+        metadata: { source: "goal", goalID: "goal_1" },
+        time: { created: 1 },
+      },
+      {
+        id: "msg_continue",
+        type: "synthetic",
+        text: "Continue checking",
+        metadata: { source: "goal", goalID: "goal_1", goalRevision: 2 },
+        time: { created: 2 },
+      },
+    ]
+
+    const result = createTimelineProjection({
+      sessionMessages: source,
+      status: { type: "idle" },
+      reasoningMode: "compact",
+      timelineDetail: { ...timelinePresets[0].value, notices: { placement: "hidden" } },
+    })
+
+    expect(result.rows.map(TimelineRow.key)).toEqual(["notice:msg_goal"])
+  })
+
   test("keeps CLI notice messages between the assistant steps they surround", () => {
     const source: SessionMessageInfo[] = [
       { id: "msg_user", type: "user", text: "run", time: { created: 1 } },

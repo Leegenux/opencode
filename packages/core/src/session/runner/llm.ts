@@ -185,7 +185,11 @@ const layer = Layer.effect(
                 yield* restore(
                   SessionBackground.outstanding(jobs, store, sessionID).pipe(
                     Effect.flatMap((background) =>
-                      hooks.trigger("session", "experimental.idle", { sessionID, background }),
+                      hooks.trigger("session", "experimental.idle", {
+                        sessionID,
+                        background,
+                        withoutPendingInput: inbox.withoutPendingInput(sessionID),
+                      }),
                     ),
                   ),
                 )
@@ -199,8 +203,29 @@ const layer = Layer.effect(
                   const promoted = yield* inbox.promote(
                     sessionID,
                     entering && at._tag !== "Continue" ? promotable : "steer",
+                    {
+                      deliverIntent: (item, deliver) =>
+                        hooks
+                          .trigger("session", "goal.intent", {
+                            sessionID,
+                            messageID: item.id,
+                            intent: item.intent,
+                            deliver,
+                            delivered: false,
+                          })
+                          .pipe(Effect.flatMap((event) => (event.delivered ? Effect.void : deliver()))),
+                      deliverContinuation: (continuation, deliver) =>
+                        hooks
+                          .trigger("session", "goal.continuation", {
+                            sessionID,
+                            continuation,
+                            deliver,
+                            delivered: false,
+                          })
+                          .pipe(Effect.map((event) => event.delivered)),
+                    },
                   )
-                  // A control admitted during context preparation owns this boundary.
+                  // A control or a discarded goal continuation requires planning the boundary again.
                   if (promoted === undefined) return undefined
                   if (promoted > 0 && !selected.session.parentID && SessionTitle.isUntitled(selected.session))
                     yield* FiberMap.run(titles, sessionID, title.generate(sessionID), {

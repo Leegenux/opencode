@@ -6,6 +6,7 @@ import type { CommandDefinition } from "@opencode/plugin/effect/command"
 import { Event } from "@opencode/schema/event"
 import { Goal } from "@opencode/schema/goal"
 import { GoalPlugin } from "@opencode/core/plugin/goal"
+import { PluginHooks } from "@opencode/core/plugin/hooks"
 import { Session } from "@opencode/core/session"
 import type { SessionEvent } from "@opencode/core/session/event"
 import { it } from "../lib/effect"
@@ -92,12 +93,11 @@ const run = Effect.fnUntraced(function* (seed?: Goal.State) {
         reload: () => Effect.die("unused command.reload"),
       },
     }),
-  )
+  ).pipe(Effect.provide(PluginHooks.layer))
   // Let the forked event watcher and startup sweep start.
   yield* Effect.yieldNow
   return {
-    goal: () =>
-      Option.getOrUndefined(Schema.decodeUnknownOption(Goal.State)(stored.get(`session:${sessionID}`))),
+    goal: () => Option.getOrUndefined(Schema.decodeUnknownOption(Goal.State)(stored.get(`session:${sessionID}`))),
     changed,
     get: () => handlers.get?.({ sessionID }) ?? Effect.die("the goal RPC was not registered"),
     command: (text: string) =>

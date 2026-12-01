@@ -16,6 +16,7 @@ import { Permission } from "../../permission.js"
 import { AbsolutePath } from "../../schema.js"
 import { Session } from "../../session.js"
 import type { SessionMessage } from "../../session/message.js"
+import { SessionPrompt } from "../../session/prompt.js"
 import { SessionSchema } from "../../session/schema.js"
 import { SubagentCompletion } from "../../session/subagent-completion.js"
 import { SubagentDepth } from "../../session/subagent-depth.js"
@@ -47,6 +48,9 @@ export const Plugin = {
     const skills = yield* Skill.Service
     const jobs = yield* Job.Service
     const pluginScope = yield* Effect.scope
+
+    const promptChild = (input: Parameters<typeof sessions.prompt>[0]) =>
+      sessions.prompt(input).pipe(Effect.provideService(SessionPrompt.Internal, true))
 
     const expectedOutput = (sessionID: SessionSchema.ID) =>
       sessions.get(sessionID).pipe(
@@ -247,7 +251,7 @@ export const Plugin = {
         ],
       })
       // Wake it now, so it keeps running while the script waits, and across a suspend.
-      yield* sessions.prompt({ sessionID: child.id, text: frame(input.prompt, output !== undefined) })
+      yield* promptChild({ sessionID: child.id, text: frame(input.prompt, output !== undefined) })
       return { childSessionID: child.id }
     })
 
@@ -288,7 +292,7 @@ export const Plugin = {
       const failed = (error: CodeModeAgents.CallError): Effect.Effect<unknown, unknown> =>
         Effect.gen(function* () {
           if (error.limit || (yield* taskPrompts()) > retries) return yield* error
-          yield* sessions.prompt({ sessionID: childID, text: task })
+          yield* promptChild({ sessionID: childID, text: task })
           return yield* attempt()
         })
 
@@ -299,7 +303,7 @@ export const Plugin = {
             return yield* fail(
               `The agent finished without returning a result that matches the schema (session ${childID}).`,
             )
-          yield* sessions.prompt({ sessionID: childID, text: task })
+          yield* promptChild({ sessionID: childID, text: task })
           return yield* attempt()
         })
 
@@ -320,7 +324,7 @@ export const Plugin = {
           // finds that reminder as the latest user turn already, and resume above waited for its answer to settle.
           const [lastUser] = yield* sessions.messages({ sessionID: childID, limit: 1, order: "desc", type: "user" })
           if (lastUser?.type === "user" && lastUser.text === reminderText) return yield* schemaMiss()
-          yield* sessions.prompt({ sessionID: childID, text: reminderText })
+          yield* promptChild({ sessionID: childID, text: reminderText })
           const reminder = yield* Effect.result(sessions.resume(childID))
           const reminded = yield* recordedOutput(childID, output)
           if (reminded !== undefined) return reminded.value
@@ -410,7 +414,7 @@ export const Plugin = {
                 order: "desc",
                 type: "assistant",
               })
-              yield* sessions.prompt({ sessionID: child.id, text, resume: false })
+              yield* promptChild({ sessionID: child.id, text, resume: false })
               yield* sessions
                 .resume(child.id)
                 .pipe(
