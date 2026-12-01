@@ -1,4 +1,4 @@
-import { createEffect, createMemo, createSignal, onCleanup, Show, untrack, type JSX, type Ref } from "solid-js"
+import { createEffect, createMemo, createSignal, onCleanup, onMount, Show, untrack, type JSX, type Ref } from "solid-js"
 import { createStore } from "solid-js/store"
 import { Predicate } from "effect"
 import { makeEventListener } from "@solid-primitives/event-listener"
@@ -7,6 +7,7 @@ import { ActivityRing } from "@opencode/ui/activity-ring"
 import { IconButton } from "@opencode/ui/icon-button"
 import { Icon } from "@opencode/ui/icon"
 import { Menu } from "@opencode/ui/menu"
+import { usePlatform } from "@/runtime/platform/platform"
 import { useServerCtx } from "@/runtime/server/runtime"
 import { useLanguage } from "@/runtime/i18n/language"
 import { ServerConnection, useServers } from "@/runtime/server/registry"
@@ -102,6 +103,7 @@ export function TabNavItem(
   },
 ) {
   const language = useLanguage()
+  const platform = usePlatform()
   const actions = "onClose" in props ? props : undefined
   const [renameState, setRenameState] = createSignal(INITIAL_TAB_RENAME_STATE)
   const editing = () => isTabRenaming(renameState())
@@ -645,6 +647,10 @@ export function TabNavItem(
       />
       <Menu.Context.Portal>
         <Menu.Context.Content
+          ref={(content: HTMLElement) => {
+            if (platform.platform === "desktop" && platform.os === "windows" && props.orientation === "horizontal")
+              positionTitlebarMenu(content)
+          }}
           onCloseAutoFocus={(event) => {
             // The title, not the trigger, takes focus while renaming.
             const current = untrack(renameState)
@@ -718,6 +724,32 @@ export function TabNavItem(
       </Menu.Context.Portal>
     </Menu.Context>
   )
+}
+
+function positionTitlebarMenu(content: HTMLElement) {
+  onMount(() => {
+    const positioner = content.parentElement
+
+    if (!positioner?.hasAttribute("data-popper-positioner")) return
+
+    const style = positioner.style
+
+    // Electron's native drag exclusion needs layout coordinates. Kobalte positions the menu with a translation.
+    const update = () => {
+      if (!style.transform) return
+
+      const offset = new DOMMatrixReadOnly(style.transform)
+      style.left = `${offset.m41}px`
+      style.top = `${offset.m42}px`
+      style.transform = ""
+      style.setProperty("app-region", "no-drag")
+    }
+
+    const observer = new MutationObserver(update)
+    observer.observe(positioner, { attributes: true, attributeFilter: ["style"] })
+    onCleanup(() => observer.disconnect())
+    update()
+  })
 }
 
 /** The bell-slash a muted session shows where its status and close button sit. */
