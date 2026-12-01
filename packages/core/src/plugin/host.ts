@@ -24,6 +24,7 @@ import { Model } from "../model.js"
 import { Mcp } from "../mcp/index.js"
 import { Session } from "../session.js"
 import { InstructionEntry } from "../session/instruction-entry.js"
+import { SessionPrompt } from "../session/prompt.js"
 import { PersistentPty } from "../persistent-pty.js"
 import { Provider } from "../provider.js"
 import { Reference } from "../reference.js"
@@ -603,7 +604,7 @@ export const make = Effect.fn("PluginHost.make")(function* (plugin: Pick<Interfa
       remove: (input) => sessions.remove(input.sessionID),
       switchAgent: sessions.switchAgent,
       switchModel: sessions.switchModel,
-      prompt: sessions.prompt,
+      prompt: (input) => sessions.prompt(input).pipe(Effect.provideService(SessionPrompt.Internal, true)),
       generate: sessions.generate,
       command: (input) => sessions.command({ ...input, command: input.name }),
       compact: sessions.compact,

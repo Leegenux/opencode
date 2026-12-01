@@ -6,14 +6,16 @@ import { SessionInbox } from "@opencode/schema/session-inbox"
 import type { Session } from "@opencode/schema/session"
 import type { SessionMessage } from "@opencode/schema/session-message"
 import { FSUtil } from "@opencode/util/fs-util"
-import { Effect, Option, Schema } from "effect"
+import { Context, Effect, Option, Schema } from "effect"
 import path from "path"
 import { fileURLToPath } from "url"
 import { Database } from "../database/database.js"
+import { Flag } from "../flag.js"
 import { Image } from "../image.js"
 import { Mime } from "../mime.js"
 import { Plugin } from "../plugin/service.js"
 import { PluginHooks } from "../plugin/hooks.js"
+import { GoalIntent } from "../plugin/goal/intent.js"
 import { Skill } from "../skill.js"
 import { SessionBlob } from "./blob.js"
 import { AttachmentError, SkillNotFoundError } from "./error.js"
@@ -31,12 +33,16 @@ export type Input = {
   delivery?: SessionInbox.Delivery
 }
 
+/** Marks prompts constructed by the host, tools or automations rather than submitted by the user. */
+export const Internal = Context.Reference<boolean>("@opencode/SessionPrompt/Internal", { defaultValue: () => false })
+
 export const prepare = Effect.fn("SessionPrompt.prepare")(function* (request: {
   session: Session.Info
   messageID: SessionMessage.ID
   input: Input
 }) {
   const fs = yield* FSUtil.Service
+  const intent = (yield* Internal) ? undefined : GoalIntent.read(request.input.text)
   yield* Plugin.awaitActivation
   const hooks = yield* PluginHooks.Service
   const event = yield* hooks.trigger("session", "prompt", {
@@ -52,9 +58,11 @@ export const prepare = Effect.fn("SessionPrompt.prepare")(function* (request: {
     delivery: request.input.delivery ?? "steer",
   })
   const input = event.prompt
-  const files = input.files
-    ? yield* Effect.forEach(input.files, materializeAttachment, { concurrency: 8 })
-    : undefined
+  // Intent comes only from the original prompt. Caller metadata and plugin rewrites cannot supply it.
+  const metadata = event.metadata
+  if (metadata) delete metadata[GoalIntent.key]
+  const goal = intent && (yield* Flag.enabled("natural_goals")) ? intent : undefined
+  const files = input.files ? yield* Effect.forEach(input.files, materializeAttachment, { concurrency: 8 }) : undefined
   const requested = input.skills
   const selected = yield* Effect.gen(function* () {
     if (!requested?.length) return undefined
@@ -85,7 +93,7 @@ export const prepare = Effect.fn("SessionPrompt.prepare")(function* (request: {
       agents: input.agents,
       files,
       skills: selected?.length ? selected : undefined,
-      metadata: event.metadata,
+      metadata: goal ? { ...metadata, [GoalIntent.key]: goal } : metadata,
     }),
     delivery: event.delivery,
   } satisfies SessionInbox.Item

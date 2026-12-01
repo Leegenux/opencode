@@ -2,6 +2,8 @@ export * as PluginHooks from "./hooks.js"
 
 import type { AISDKHooks } from "@opencode/plugin/effect/aisdk"
 import type { SessionHooks } from "@opencode/plugin/effect/session"
+import type { Session } from "@opencode/schema/session"
+import type { SessionMessage } from "@opencode/schema/session-message"
 import type { ShellHooks } from "@opencode/plugin/effect/shell"
 import type { ToolFailures, ToolHooks } from "@opencode/plugin/effect/tool"
 import type { ModelHookOptions } from "@opencode/plugin/effect/registration"
@@ -9,10 +11,30 @@ import type { PermissionHooks } from "@opencode/plugin/effect/permission"
 import { Context, Effect, Layer, Scope } from "effect"
 import { makeLocationNode } from "@opencode/util/effect/app-node"
 import { State } from "../state.js"
+import type { GoalIntent } from "./goal/intent.js"
+
+interface CoreSessionHooks extends SessionHooks {
+  readonly "experimental.idle": SessionHooks["experimental.idle"] & {
+    readonly withoutPendingInput?: <A, E, R>(effect: Effect.Effect<A, E, R>) => Effect.Effect<A | undefined, E, R>
+  }
+  readonly "goal.intent": {
+    readonly sessionID: Session.ID
+    readonly messageID: SessionMessage.ID
+    readonly intent: GoalIntent.Intent
+    readonly deliver: (commit?: Effect.Effect<void>) => Effect.Effect<void>
+    delivered: boolean
+  }
+  readonly "goal.continuation": {
+    readonly sessionID: Session.ID
+    readonly continuation: GoalIntent.Continuation
+    readonly deliver: Effect.Effect<void>
+    delivered: boolean
+  }
+}
 
 export interface Domains {
   readonly aisdk: AISDKHooks
-  readonly session: SessionHooks
+  readonly session: CoreSessionHooks
   readonly permission: PermissionHooks
   readonly shell: ShellHooks
   readonly tool: ToolHooks
@@ -23,7 +45,7 @@ type NoFailures<Spec> = { readonly [Name in keyof Spec]: never }
 // Failure channel for each hook event. Only tool execute.before may fail: a Tool.Error rejects the call before it runs.
 interface Failures extends Record<keyof Domains, unknown> {
   readonly aisdk: NoFailures<AISDKHooks>
-  readonly session: NoFailures<SessionHooks>
+  readonly session: NoFailures<CoreSessionHooks>
   readonly permission: NoFailures<PermissionHooks>
   readonly shell: NoFailures<ShellHooks>
   readonly tool: ToolFailures
@@ -60,7 +82,7 @@ export interface Interface {
 
 export class Service extends Context.Service<Service, Interface>()("@opencode/PluginHooks") {}
 
-const layer = Layer.effect(
+export const layer = Layer.effect(
   Service,
   Effect.gen(function* () {
     const callbacks = new Map<string, Entry[]>()

@@ -22,6 +22,7 @@ import {
 import { Database } from "../database/database.js"
 import { Bus } from "../bus.js"
 import { KeyedMutex } from "../effect/keyed-mutex.js"
+import { GoalIntent } from "../plugin/goal/intent.js"
 import { SessionEvent } from "./event.js"
 import { SessionBlob } from "./blob.js"
 import { SessionMessage } from "./message.js"
@@ -56,6 +57,17 @@ export {
  */
 export type Promotable = "input" | "steer"
 
+type PromotionHooks = {
+  readonly deliverIntent: (
+    item: { readonly id: SessionMessage.ID; readonly intent: GoalIntent.Intent },
+    deliver: (commit?: Effect.Effect<void>) => Effect.Effect<void>,
+  ) => Effect.Effect<void>
+  readonly deliverContinuation: (
+    continuation: GoalIntent.Continuation,
+    deliver: Effect.Effect<void>,
+  ) => Effect.Effect<boolean>
+}
+
 /**
  * How far past steers a boundary may reach into the queue: "steer" takes steers only, "control"
  * also takes a control at the queue head while queued prompts stay parked, and "input" also takes
@@ -73,6 +85,7 @@ const encodeCompaction = Schema.encodeSync(CompactionPayload)
 const decodeMove = Schema.decodeUnknownSync(MovePayload)
 const encodeMove = Schema.encodeSync(MovePayload)
 type PendingRef = { readonly id: SessionMessage.ID; readonly sessionID: SessionSchema.ID }
+type Admission<Type extends Item["type"]> = PendingRef & { readonly item: Item & { readonly type: Type } }
 
 export class LifecycleConflict extends Schema.TaggedError<LifecycleConflict>()("SessionInbox.LifecycleConflict", {
   id: SessionMessage.ID,
@@ -150,6 +163,7 @@ export const make = Effect.fn("SessionInbox.make")(function* () {
   const db = database.db
   const bus = yield* Bus.Service
   const locks = KeyedMutex.makeUnsafe<SessionSchema.ID>()
+  const userAdmissions = KeyedMutex.makeUnsafe<SessionSchema.ID>()
 
   const serialized = <A, E, R>(sessionID: SessionSchema.ID, effect: Effect.Effect<A, E, R>) =>
     locks.withLock(sessionID)(effect)
@@ -176,11 +190,9 @@ export const make = Effect.fn("SessionInbox.make")(function* () {
     return existing
   })
 
-  const admit = Effect.fn("SessionInbox.admit")(function* <Type extends Item["type"]>(request: {
-    readonly id: SessionMessage.ID
-    readonly sessionID: SessionSchema.ID
-    readonly item: Item & { readonly type: Type }
-  }) {
+  const admitUnlocked = Effect.fn("SessionInbox.admit")(function* <Type extends Item["type"]>(
+    request: Admission<Type>,
+  ) {
     const existing = yield* reconcile({ ...request, type: request.item.type, delivery: request.item.delivery })
     if (existing !== undefined) return existing
     const admitted = yield* bus
@@ -210,6 +222,19 @@ export const make = Effect.fn("SessionInbox.make")(function* () {
       return yield* new LifecycleConflict({ id: request.id })
     return admitted
   })
+
+  const admit = <Type extends Item["type"]>(request: Admission<Type>) => {
+    const effect = admitUnlocked<Type>(request)
+    return request.item.type === "user" ? userAdmissions.withLock(request.sessionID)(effect) : effect
+  }
+
+  // A goal verdict and a human prompt have one order even when they reach this boundary together.
+  const withoutPendingInput =
+    (sessionID: SessionSchema.ID) =>
+    <A, E, R>(effect: Effect.Effect<A, E, R>) =>
+      userAdmissions.withLock(sessionID)(
+        has(db, sessionID, "input").pipe(Effect.flatMap((pending) => (pending ? Effect.succeed(undefined) : effect))),
+      )
 
   const admitCompaction = Effect.fn("SessionInbox.admitCompaction")(function* (input: {
     readonly id: SessionMessage.ID
@@ -282,17 +307,19 @@ export const make = Effect.fn("SessionInbox.make")(function* () {
 
   /**
    * Promotes pending input into visible messages and returns the promoted count,
-   * or undefined when the runner must first handle a pending control.
+   * or undefined when the runner must replan after a control or a discarded continuation.
    * Steered compaction takes priority over pending prompts, without crossing a move.
    * Only the "input" scope may fall through to one queued input.
    */
-  const promote = Effect.fn("SessionInbox.promote")((sessionID: SessionSchema.ID, scope: Promotable) =>
-    serialized(sessionID, promoteUnlocked(db, bus, sessionID, scope)),
+  const promote = Effect.fn("SessionInbox.promote")(
+    (sessionID: SessionSchema.ID, scope: Promotable, hooks?: PromotionHooks) =>
+      serialized(sessionID, promoteUnlocked(db, bus, sessionID, scope, hooks)),
   )
 
   return {
     list: (sessionID: SessionSchema.ID) => list(db, sessionID),
     serialized,
+    withoutPendingInput,
     promote,
     reconcile,
     admit,
@@ -474,6 +501,8 @@ export type Prompt = {
   readonly id: SessionMessage.ID
   readonly type: "user" | "synthetic"
   readonly delivery: Delivery
+  readonly goalIntent?: GoalIntent.Intent
+  readonly goalContinuation?: GoalIntent.Continuation
 }
 
 /** A pending control the runner handles itself; only a move's payload is read. */
@@ -576,41 +605,63 @@ const publish = Effect.fn("SessionInbox.publish")(function* (
   bus: Bus.Interface,
   sessionID: SessionSchema.ID,
   items: ReadonlyArray<Prompt>,
+  hooks?: PromotionHooks,
 ) {
-  yield* Effect.forEach(
-    items,
-    (item) =>
-      bus
-        .publish(SessionEvent.InboxDelivered, {
-          sessionID,
-          inboxID: item.id,
-        })
-        .pipe(
-          Effect.catchDefect((defect) =>
-            defect instanceof LifecycleConflict
-              ? promotedFromMessage(db, sessionID, item.id, item.delivery).pipe(
-                  Effect.flatMap((stored) => (stored !== undefined ? Effect.void : Effect.die(defect))),
-                  Effect.orDie,
-                )
-              : Effect.die(defect),
-          ),
-        ),
-    { discard: true },
+  const hasGoalIntent = items.some((item) => item.goalIntent !== undefined)
+  const delivered = yield* Effect.filter(items, (item) =>
+    Effect.gen(function* () {
+      const deliver = (commit?: Effect.Effect<void>) =>
+        bus
+          .publish(
+            SessionEvent.InboxDelivered,
+            {
+              sessionID,
+              inboxID: item.id,
+            },
+            commit ? { commit: () => commit } : undefined,
+          )
+          .pipe(
+            Effect.catchDefect((defect) =>
+              defect instanceof LifecycleConflict
+                ? promotedFromMessage(db, sessionID, item.id, item.delivery).pipe(
+                    Effect.flatMap((stored) => (stored !== undefined ? Effect.void : Effect.die(defect))),
+                    Effect.orDie,
+                  )
+                : Effect.die(defect),
+            ),
+            Effect.asVoid,
+          )
+      if (hooks && item.goalContinuation) {
+        if (!hasGoalIntent && (yield* hooks.deliverContinuation(item.goalContinuation, deliver()))) return true
+        yield* bus.publish(SessionEvent.InboxCancelled, { sessionID, inboxID: item.id })
+        return false
+      }
+      if (hooks && item.goalIntent) yield* hooks.deliverIntent({ id: item.id, intent: item.goalIntent }, deliver)
+      else yield* deliver()
+      return true
+    }),
   )
-  return items.length
-})
+  return delivered.length
+}, Effect.uninterruptible)
 
-const promoteUnlocked = (db: DatabaseService, bus: Bus.Interface, sessionID: SessionSchema.ID, scope: Promotable) =>
+const promoteUnlocked = (
+  db: DatabaseService,
+  bus: Bus.Interface,
+  sessionID: SessionSchema.ID,
+  scope: Promotable,
+  hooks?: PromotionHooks,
+) =>
   Effect.gen(function* () {
     const next = plan(yield* pending(db, sessionID), scope)
     if (next._tag === "Control") return undefined
     if (next._tag !== "Promote") return 0
-    const promoted = yield* publish(db, bus, sessionID, next.items)
+    const promoted = yield* publish(db, bus, sessionID, next.items, hooks)
+    if (promoted === 0) return undefined
     if (next.items[0].delivery === "steer") return promoted
     // Admission does not take the inbox lock: steers admitted while the queued prompt was
     // published join it at this boundary.
     const joined = plan(yield* pending(db, sessionID), "steer")
-    return promoted + (joined._tag === "Promote" ? yield* publish(db, bus, sessionID, joined.items) : 0)
+    return promoted + (joined._tag === "Promote" ? yield* publish(db, bus, sessionID, joined.items, hooks) : 0)
   })
 
 /** The service's `promote`, for callers holding the database and bus. */
@@ -643,5 +694,13 @@ const promotion = (
 ): Promotion => {
   if (row.type === "move") return { id: row.id, type: "move", delivery: row.delivery, payload: decodeMove(row.payload) }
   if (row.type === "compaction") return { id: row.id, type: "compaction", delivery: row.delivery }
+  if (row.type === "user" && "metadata" in row.payload) {
+    const intent = GoalIntent.fromMetadata(row.payload.metadata)
+    if (intent) return { id: row.id, type: row.type, delivery: row.delivery, goalIntent: intent }
+  }
+  if (row.type === "synthetic" && "metadata" in row.payload) {
+    const continuation = GoalIntent.continuationFromMetadata(row.payload.metadata)
+    if (continuation) return { id: row.id, type: row.type, delivery: row.delivery, goalContinuation: continuation }
+  }
   return { id: row.id, type: row.type, delivery: row.delivery }
 }

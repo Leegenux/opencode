@@ -7,6 +7,13 @@ import { optional } from "./schema.js"
 export const Status = Schema.Literals(["active", "paused", "complete"])
 export type Status = typeof Status.Type
 
+export const Checkpoint = Schema.Struct({
+  completed: Schema.Array(Schema.String),
+  remaining: Schema.Array(Schema.String),
+  nextStep: optional(Schema.String),
+  progress: optional(Schema.String),
+})
+
 export interface State extends Schema.Schema.Type<typeof State> {}
 export const State = Schema.Struct({
   id: Schema.String,
@@ -14,6 +21,10 @@ export const State = Schema.Struct({
   status: Status,
   /** Why the goal last changed: the reviewer's reason, or what paused it. */
   reason: optional(Schema.String),
+  /** The last reviewed evidence, remaining work and where to resume, retained across pauses. */
+  checkpoint: optional(Checkpoint),
+  /** Set when an ordinary user message authorized this goal. */
+  source: optional(Schema.Literal("prompt")),
   /** Continuations sent since the goal was set or last resumed. */
   rounds: Schema.Number,
   /** A backstop for loops that stall detection misses. */
