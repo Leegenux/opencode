@@ -1,7 +1,7 @@
 /**
  * The web app's update lifecycle. The server's service worker precaches the app, so a new build installs in the
  * background and then waits until every window closes, which an installed app (PWA) rarely does. This machine finds
- * that build, offers it, and moves every window to it on request.
+ * that build, offers it, and can recover a browser refresh when the server is running another version.
  */
 
 /** Where a registration's newest worker is. */
@@ -12,6 +12,10 @@ type Meta = {
   readonly issued: number
   /** When the last check started, in epoch milliseconds, to space out automatic checks. */
   readonly checkedAt: number | undefined
+  /** Whether the current browser refresh is still looking for a compatible build. */
+  readonly recover?: boolean
+  /** The current refresh can check for a network copy if the old app cannot reach its server. */
+  readonly fallback?: "available" | "checking" | "deferred"
 }
 
 /**
@@ -32,15 +36,20 @@ export type WebUpdateState =
   | (Meta & { readonly status: "checking"; readonly attempt: number; readonly manual: boolean })
   | (Meta & { readonly status: "up-to-date" })
   | (Meta & { readonly status: "downloading"; readonly manual: boolean })
-  | (Meta & { readonly status: "ready" })
-  | (Meta & { readonly status: "applying" })
+  | (Meta & { readonly status: "ready"; readonly verification?: number })
+  | (Meta & { readonly status: "applying"; readonly automatic: boolean })
   | { readonly status: "reloading" }
   | (Meta & { readonly status: "error"; readonly message: string })
   | { readonly status: "disposed" }
 
 export type WebUpdateEvent =
-  | { readonly type: "registered"; readonly worker: WebWorker }
-  | { readonly type: "check.requested"; readonly manual: boolean; readonly at: number }
+  | { readonly type: "registered"; readonly worker: WebWorker; readonly recover?: boolean }
+  | {
+      readonly type: "check.requested"
+      readonly manual: boolean
+      readonly at: number
+      readonly verifyVersion?: boolean
+    }
   | { readonly type: "check.settled"; readonly attempt: number; readonly worker: WebWorker }
   | { readonly type: "check.failed"; readonly attempt: number; readonly message: string }
   /** The browser's update request ran past `CHECK_TIMEOUT_MS` without settling. */
@@ -48,6 +57,10 @@ export type WebUpdateEvent =
   | { readonly type: "worker.installing" }
   | { readonly type: "worker.installed" }
   | { readonly type: "worker.redundant" }
+  | { readonly type: "recovery.timeout" }
+  | { readonly type: "server.checked"; readonly unreachable: boolean }
+  | { readonly type: "server.page.checked"; readonly available: boolean }
+  | { readonly type: "version.settled"; readonly attempt: number; readonly changed: boolean }
   | { readonly type: "apply.requested" }
   | { readonly type: "apply.timeout" }
   | { readonly type: "reset.requested" }
@@ -59,11 +72,15 @@ export type WebUpdateEvent =
 export type WebUpdateEffect =
   /** Ask the server for a newer service worker; `check.timeout` answers once `CHECK_TIMEOUT_MS` passes. */
   | { readonly type: "update"; readonly attempt: number }
+  /** Check the version of the server that supplied this app before applying a waiting update. */
+  | { readonly type: "verify-version"; readonly attempt: number }
+  /** Check that the server can still supply this page without the worker. */
+  | { readonly type: "check-server-page" }
   /** Tell the waiting worker to take over now. */
   | { readonly type: "skip-waiting" }
   | { readonly type: "reload" }
   /** Unregister the worker, delete its caches, tell every other window to reload, then reload from the server. */
-  | { readonly type: "reset" }
+  | { readonly type: "reset"; readonly scope?: "worker" }
   /** A newer build is ready: offer the reload. */
   | { readonly type: "announce" }
   /** Answer the user's check: nothing newer, or it failed with `message`. */
@@ -100,12 +117,46 @@ export function transitionWebUpdate(state: WebUpdateState, event: WebUpdateEvent
   if (state.status === "unavailable") {
     if (event.type !== "registered") return unchanged(state)
 
-    return found({ issued: 0, checkedAt: undefined }, event.worker, false)
+    const meta: Meta = {
+      issued: 0,
+      checkedAt: undefined,
+      recover: event.recover,
+      fallback: event.recover ? "available" : undefined,
+    }
+
+    if (event.worker === "none") return unchanged({ ...meta, status: "idle" })
+
+    return found(meta, event.worker, false)
   }
 
-  const meta: Meta = { issued: state.issued, checkedAt: state.checkedAt }
+  const meta: Meta = {
+    issued: state.issued,
+    checkedAt: state.checkedAt,
+    recover: state.recover,
+    fallback: state.fallback,
+  }
 
   switch (event.type) {
+    case "recovery.timeout":
+      if (!state.recover && !state.fallback) return unchanged(state)
+
+      if (state.status === "ready") return unchanged({ ...meta, status: "ready", recover: false, fallback: undefined })
+
+      return unchanged({ ...state, recover: false, fallback: undefined })
+    case "server.checked":
+      if (!event.unreachable) return state.fallback ? unchanged({ ...state, fallback: undefined }) : unchanged(state)
+
+      if (state.fallback !== "available") return unchanged(state)
+
+      return { state: { ...state, fallback: "checking" }, effects: [{ type: "check-server-page" }] }
+    case "server.page.checked":
+      if (state.fallback !== "checking") return unchanged(state)
+
+      if (!event.available) return unchanged({ ...state, fallback: undefined })
+
+      if (state.status === "applying") return unchanged({ ...state, fallback: "deferred" })
+
+      return { state: { status: "reloading" }, effects: [{ type: "reset", scope: "worker" }] }
     case "check.requested":
       return checkRequested(state, event)
     case "check.settled":
@@ -117,20 +168,23 @@ export function transitionWebUpdate(state: WebUpdateState, event: WebUpdateEvent
       if (state.status !== "checking" || event.attempt !== state.attempt) return unchanged(state)
 
       // An automatic check fails whenever the device is offline; only the user's own check says so.
-      if (!state.manual) return unchanged({ ...meta, status: "idle" })
+      if (!state.manual) return unchanged({ ...meta, status: "idle", recover: false })
       const message = event.type === "check.failed" ? event.message : ""
 
       return {
-        state: { ...meta, status: "error", message },
+        state: { ...meta, status: "error", message, recover: false },
         effects: [{ type: "report", result: "failed", message }],
       }
     }
 
     case "worker.installing":
-      if (state.status === "downloading" || state.status === "ready" || state.status === "applying")
-        return unchanged(state)
+      if (state.status === "downloading" || state.status === "applying") return unchanged(state)
 
-      return unchanged({ ...meta, status: "downloading", manual: state.status === "checking" && state.manual })
+      return unchanged({
+        ...meta,
+        status: "downloading",
+        manual: state.status === "checking" && state.manual,
+      })
     case "worker.installed":
       if (state.status === "ready" || state.status === "applying") return unchanged(state)
 
@@ -139,19 +193,33 @@ export function transitionWebUpdate(state: WebUpdateState, event: WebUpdateEvent
       // The download failed and the browser kept the current build.
       if (state.status !== "downloading") return unchanged(state)
 
-      if (!state.manual) return unchanged({ ...meta, status: "idle" })
+      if (!state.manual) return unchanged({ ...meta, status: "idle", recover: false })
 
       return {
-        state: { ...meta, status: "error", message: "" },
+        state: { ...meta, status: "error", message: "", recover: false },
         effects: [{ type: "report", result: "failed", message: "" }],
       }
+    case "version.settled":
+      if (state.status !== "ready" || event.attempt !== state.verification) return unchanged(state)
+
+      if (!event.changed) return unchanged({ ...meta, status: "ready", recover: false })
+
+      return { state: { ...meta, status: "applying", automatic: true }, effects: [{ type: "skip-waiting" }] }
     case "apply.requested":
       if (state.status !== "ready") return unchanged(state)
 
-      return { state: { ...meta, status: "applying" }, effects: [{ type: "skip-waiting" }] }
+      return { state: { ...meta, status: "applying", automatic: false }, effects: [{ type: "skip-waiting" }] }
     case "apply.timeout":
-      // The new worker took over without telling this window; a reload still lands on it.
       if (state.status !== "applying") return unchanged(state)
+
+      // Automatic updates only reload once the browser confirms it switched builds.
+      if (state.automatic && state.fallback === "deferred")
+        return {
+          state: { ...meta, status: "ready", recover: false, fallback: "checking" },
+          effects: [{ type: "check-server-page" }],
+        }
+
+      if (state.automatic) return unchanged({ ...meta, status: "ready", recover: false })
 
       return { state: { status: "reloading" }, effects: [{ type: "reload" }] }
     case "registered":
@@ -191,8 +259,18 @@ function checkRequested(
   if (state.status === "checking" || state.status === "downloading")
     return unchanged(event.manual && !state.manual ? { ...state, manual: true } : state)
 
-  // The newer build is already here: offer it again.
-  if (state.status === "ready") return event.manual ? unchanged(state, [{ type: "announce" }]) : unchanged(state)
+  if (state.status === "ready") {
+    if (event.manual) return unchanged(state, [{ type: "announce" }])
+
+    if (!state.recover || !event.verifyVersion || state.verification !== undefined) return unchanged(state)
+
+    const attempt = state.issued + 1
+
+    return {
+      state: { ...state, issued: attempt, verification: attempt },
+      effects: [{ type: "verify-version", attempt }],
+    }
+  }
 
   if (state.status === "applying") return unchanged(state)
 
@@ -202,7 +280,15 @@ function checkRequested(
   const attempt = state.issued + 1
 
   return {
-    state: { issued: attempt, checkedAt: event.at, status: "checking", attempt, manual: event.manual },
+    state: {
+      issued: attempt,
+      checkedAt: event.at,
+      recover: state.recover,
+      fallback: state.fallback,
+      status: "checking",
+      attempt,
+      manual: event.manual,
+    },
     effects: [{ type: "update", attempt }],
   }
 }
@@ -212,9 +298,12 @@ function found(meta: Meta, worker: WebWorker, manual: boolean): WebUpdateTransit
 
   if (worker === "installing") return unchanged({ ...meta, status: "downloading", manual })
 
-  if (!manual) return unchanged({ ...meta, status: "idle" })
+  if (!manual) return unchanged({ ...meta, status: "idle", recover: false })
 
-  return { state: { ...meta, status: "up-to-date" }, effects: [{ type: "report", result: "up-to-date" }] }
+  return {
+    state: { ...meta, status: "up-to-date", recover: false },
+    effects: [{ type: "report", result: "up-to-date" }],
+  }
 }
 
 function unchanged(state: WebUpdateState, effects: readonly WebUpdateEffect[] = []): WebUpdateTransition {

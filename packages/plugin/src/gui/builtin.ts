@@ -304,6 +304,8 @@ type WindowStorage = Context["storage"]
 
 /** Window storage whose older homes may be parts of shared app keys. */
 export interface BuiltinStorage extends WindowStorage {
+  /** Flush pending edits and wait for asynchronous writes before the window reloads. */
+  flushWrites(): Promise<void>
   /**
    * Opens a store, as `Storage.store` does.
    *
@@ -412,10 +414,12 @@ export interface BuiltinContext extends Context {
   /** Stores whose older homes may be parts of shared app keys. */
   readonly storage: BuiltinStorage
   /**
-   * Whether the app reports its serving backend unreachable. False before the interface mounts, when no backend is
-   * configured, or while the server is signed out.
+   * Whether the app has found the listed server unreachable. Returns `undefined` before its first result or when
+   * unlisted, and `false` if the server answered or the app is signed out of it.
+   *
+   * @param id - The host key of the server, such as its HTTP base URL.
    */
-  servingServerUnreachable(): boolean
+  serverUnreachable(id: string): boolean | undefined
 }
 
 /**

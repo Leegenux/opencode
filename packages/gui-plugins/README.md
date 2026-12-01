@@ -404,8 +404,6 @@ when the agent uses the tab. `close` returns true only for a tab closed now; a p
 
 Each registry token has the same id as the public one, so the host reads every item through it. The host builds every context with the built-in members; `builtinContext` and `builtinMainContext` only type them. A plugin bundle's catalog holds every locale inline, and the host rejects a bundle whose catalog has a loader.
 
-The Web updater reads the serving backend's connection failure through `builtinContext(ctx).servingServerUnreachable()`.
-
 ```ts
 i18n: builtinCatalog({ en, de: () => import("./i18n/de") }),
 ```
@@ -487,6 +485,9 @@ Desktop windows load storage over IPC; the web reads it synchronously. A read be
 | main `ctx.storage.store(key, options)`  | `value`: always defined                                         | Synchronously                 |
 
 A public `from` names older keys of the same storage. Built-ins also import parts of the app's own keys, which they replaced: `BuiltinStore.global` and `BuiltinStore.session` from `@opencode/plugin/gui/builtin` take `{ key, sessions?, pick }`, and `builtinMainContext(ctx).storage` takes main's older homes.
+
+Before reloading the web app, the built-in updater waits for pending asynchronous storage writes through `builtinContext(ctx).storage.flushWrites()`.
+After a browser refresh of a worker-controlled page, the updater uses `builtinContext(ctx).serverUnreachable(id)` to read the app's first health result for its serving backend. If that backend is unreachable, it checks that the current page is available over the network before reloading from the server.
 
 Review imports one session's slice of an app key that holds every session:
 

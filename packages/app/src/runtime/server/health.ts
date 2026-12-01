@@ -119,9 +119,22 @@ export async function checkServerHealth(
   }
 
   const attempt = async (count: number): Promise<ServerProbeResult> => {
+    let unauthorized = false
+
+    const fetchInfo: typeof fetch = Object.assign(
+      async (...args: Parameters<typeof fetch>) => {
+        const response = await fetch(...args)
+        // A proxy's 401 may not have the API's declared error body.
+        unauthorized = response.status === 401
+
+        return response
+      },
+      { preconnect: fetch.preconnect },
+    )
+
     const current = await OpenCode.make({
       baseUrl: server.url,
-      fetch,
+      fetch: fetchInfo,
       headers,
     })
       .server.info({ signal })
@@ -134,7 +147,7 @@ export async function checkServerHealth(
 
     if (signal?.aborted) return unreachable
 
-    if (isUnauthorizedError(current.error)) return { type: "unauthorized" }
+    if (unauthorized || isUnauthorizedError(current.error)) return { type: "unauthorized" }
 
     return next(count, retryable(current.error, signal))
   }

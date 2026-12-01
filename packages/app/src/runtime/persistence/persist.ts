@@ -14,11 +14,24 @@ const persistSaveDelay = 100
 
 const pending = new Set<() => void>()
 
+const writing = new Set<Promise<void>>()
+
 const EDITED: PersistStoreEvent = Object.freeze({ type: "edited", baseline: undefined })
 
 /** Serialize and write every store with unsaved changes now. */
 export function flushPersisted() {
   for (const save of [...pending]) save()
+}
+
+/** Flush edits and wait for outstanding asynchronous writes before leaving the page. */
+export async function flushPersistedWrites() {
+  do {
+    flushPersisted()
+
+    if (writing.size === 0) return
+
+    await Promise.all(writing)
+  } while (pending.size > 0 || writing.size > 0)
 }
 
 // Covers synchronous web storage. Desktop registers its own pagehide handling earlier than this
@@ -93,10 +106,16 @@ export function persistStore<T extends object>(input: {
     if (result === false) return failed()
 
     if (result instanceof Promise) {
-      result.catch((error) => {
-        console.error(`[persistence] write failed for ${input.name}`, error)
-        failed()
-      })
+      const write = result
+        .catch((error) => {
+          console.error(`[persistence] write failed for ${input.name}`, error)
+          failed()
+        })
+        .finally(() => {
+          writing.delete(write)
+        })
+
+      writing.add(write)
     }
   }
 
