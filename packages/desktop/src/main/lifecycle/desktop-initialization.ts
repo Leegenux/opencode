@@ -4,12 +4,8 @@ import { app } from "electron"
 import { Context, Effect, Layer } from "effect"
 import { DesktopLogging } from "../native/logging"
 import { marks } from "./marks"
-import {
-  loadProxyEnvironment,
-  preferApplicationEnvironment,
-  prepareApplicationEnvironment,
-  prepareDesktop,
-} from "./environment"
+import { loadProxyEnvironment, prepareApplicationEnvironment, prepareDesktop } from "./environment"
+import { preferApplicationEnvironment } from "./shell-environment"
 
 export interface Interface {
   readonly version: string
