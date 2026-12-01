@@ -70,7 +70,7 @@ function FileCommentMenu(props: {
   )
 }
 
-/** The code view's scroll element and the animation frame that restores or stores its scroll. */
+/** A file view's scroll element and the animation frame that restores or stores its scroll. */
 type ScrollTarget = { element?: HTMLDivElement; frame?: number }
 
 type FindState = { find: FileSearchHandle | null; root?: HTMLDivElement }
@@ -79,6 +79,7 @@ type FindState = { find: FileSearchHandle | null; root?: HTMLDivElement }
 type ShownSessions = { current: MountedSession; previous?: MountedSession }
 
 function createScrollSync(input: {
+  code: boolean
   context: () => Omit<FileScrollContext, "scroller">
   get: () => FileScrollPos | undefined
   write: (sessionKey: string, scrollKey: string, position: FileScrollPos) => void
@@ -154,6 +155,7 @@ function createScrollSync(input: {
   }
 
   const sync = () => {
+    if (!input.code) return
     const next = getCode()
     const current = code()
 
@@ -206,8 +208,7 @@ function createScrollSync(input: {
     { equals: sameFileScrollContext },
   )
 
-  // The ref runs before the file renders into the element; the machine restores a frame after the mount. The code view
-  // unmounts while an artifact shows its preview, and restores again when its source shows.
+  // The ref runs before the file renders into the element; the machine restores a frame after the mount.
   const setViewport = (el: HTMLDivElement) => {
     scroller.element = el
     // Input, not the scroll events a restore or a layout change fires, hands the view to the user.
@@ -245,8 +246,6 @@ export function SessionFileView(props: { session: MountedSession; screen: Sessio
   const file = props.screen.file
   const comment = props.screen.comment
   const composer = props.screen.composer
-  // The stored side tab key doubles as the scroll key, as it did before plugins.
-  const key = () => `file:${props.id}`
   const active = () => shared.active(props.session, props.id)
 
   const state: FindState = { find: null }
@@ -283,27 +282,36 @@ export function SessionFileView(props: { session: MountedSession; screen: Sessio
   // The sessions the view showed last, so a session switch still stores the offset the user left the previous one at.
   const shown: ShownSessions = { current: props.session }
 
-  const scrollSync = createScrollSync({
-    context: () => {
-      if (props.session.key !== shown.current.key) shown.previous = shown.current
-      shown.current = props.session
+  const createViewScroll = (mode: "source" | "preview") => {
+    // The source keeps the stored side tab key used before plugins. Preview offsets belong to a separate viewport.
+    const key = () => (mode === "source" ? `file:${props.id}` : `file-preview:${props.id}`)
 
-      return {
-        sessionKey: props.session.key,
-        scrollKey: key(),
-        loaded: Boolean(current()?.loaded),
-        fileReady: file.ready(),
-        layoutReady: layout.ready() && props.session.location !== undefined,
-        shown: active(),
-      }
-    },
-    get: () => layout.scroll.get(props.session, key()),
-    write: (sessionKey, scrollKey, position) => {
-      const session = [props.session, shown.previous].find((item) => item?.key === sessionKey)
+    return createScrollSync({
+      code: mode === "source",
+      context: () => {
+        if (props.session.key !== shown.current.key) shown.previous = shown.current
+        shown.current = props.session
 
-      if (session) layout.scroll.set(session, scrollKey, position)
-    },
-  })
+        return {
+          sessionKey: props.session.key,
+          scrollKey: key(),
+          loaded: Boolean(current()?.loaded),
+          fileReady: file.ready(),
+          layoutReady: layout.ready() && props.session.location !== undefined,
+          shown: active(),
+        }
+      },
+      get: () => layout.scroll.get(props.session, key()),
+      write: (sessionKey, scrollKey, position) => {
+        const session = [shown.current, shown.previous].find((item) => item?.key === sessionKey)
+
+        if (session) layout.scroll.set(session, scrollKey, position)
+      },
+    })
+  }
+
+  const scrollSync = createViewScroll("source")
+  const previewScroll = createViewScroll("preview")
 
   const selectionPreview = (source: string, selection: FileSelection) => {
     return previewSelectedLines(source, {
@@ -449,8 +457,8 @@ export function SessionFileView(props: { session: MountedSession; screen: Sessio
       event.preventDefault()
       event.stopPropagation()
 
-      if (previewFind.open()) return
       // Find scrolls to its matches; the stored scroll must not pull the view back.
+      if (previewFind.open()) return previewScroll.interacted()
       scrollSync.interacted()
       state.find?.focus()
     },
@@ -556,6 +564,7 @@ export function SessionFileView(props: { session: MountedSession; screen: Sessio
               content={value()}
               cacheKey={cacheKey()}
               source={codeView()}
+              previewScroll={previewScroll}
             />
           )}
         </Match>
