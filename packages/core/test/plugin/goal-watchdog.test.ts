@@ -9,6 +9,7 @@ import { Database } from "@opencode/core/database/database"
 import { AppNodeBuilder } from "@opencode/core/effect/app-node-builder"
 import { Location } from "@opencode/core/location"
 import { GoalPlugin } from "@opencode/core/plugin/goal"
+import { PluginHooks } from "@opencode/core/plugin/hooks"
 import { Session } from "@opencode/core/session"
 import { SessionContext } from "@opencode/core/session/context"
 import type { SessionEvent } from "@opencode/core/session/event"
@@ -105,7 +106,7 @@ const run = Effect.fnUntraced(function* (seed?: Goal.State) {
         reload: () => Effect.die("unused command.reload"),
       },
     }),
-  )
+  ).pipe(Effect.provide(PluginHooks.layer))
   // Let the forked event watcher and startup sweep start.
   yield* Effect.yieldNow
   return {
