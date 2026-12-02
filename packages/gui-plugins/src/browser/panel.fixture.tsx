@@ -896,7 +896,12 @@ export function browserPaneFixture(input: PaneHost | LabHost) {
             </button>
             <button
               onClick={() => {
-                setStore({ url: "about:blank", loading: true })
+                setStore({
+                  url: "about:blank",
+                  pendingURL: store.delayNavigation ? "https://destination.example/" : undefined,
+                  loading: true,
+                  delayNavigation: false,
+                })
                 report()
               }}
             >
@@ -1012,14 +1017,6 @@ export function browserPaneFixture(input: PaneHost | LabHost) {
           <div data-testid="fixture-comment-metadata">{JSON.stringify(store.comments)}</div>
           {/* Below the pane, so the pane keeps the place the geometry specs measure. */}
           <nav>
-            <button
-              onClick={() => {
-                setStore({ url: "about:blank", pendingURL: "https://destination.example/", loading: true })
-                report()
-              }}
-            >
-              Report pending link
-            </button>
             <button onClick={() => setStore("failCapture", true)}>Fail capture</button>
             <button
               onClick={() =>
