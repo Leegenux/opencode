@@ -24,7 +24,7 @@ export const continuationFromMetadata = (metadata: Readonly<Record<string, unkno
   Option.getOrUndefined(decodeContinuation(metadata))
 
 const STOP =
-  /^(?:please\s+|请\s*)?(?:stop(?:\s+(?:now|here|working|the (?:goal|task)))?|pause(?:\s+(?:here|the (?:goal|task)))?|cancel (?:the|this|my) (?:goal|task|plan)|停下(?:来)?|停止(?:执行|当前任务)?|先停(?:下|一下)?|暂停(?:执行|当前任务)?|别继续(?:了)?)[.!。！]*$/i
+  /^(?:please\s+|请\s*)?(?:(?:stop|pause)(?:\s+(?:now|here|working|(?:the|this|my) (?:goal|task)))?(?:\s+for now)?(?:\s+and wait for (?:my confirmation|me))?|cancel (?:the|this|my) (?:goal|task|plan)|停下(?:来)?|停止(?:执行|当前任务)?|先停(?:下|一下)?|(?:先)?暂停(?:执行|(?:当前|这个)?(?:目标|任务))?|别继续(?:了)?)[.!。！]*$/i
 const REPLACE =
   /^(?:actually[,，:]?\s*(?:instead\b|switch\b|stop\b|forget\b)|instead[,，:]\s*|(?:please\s+)?(?:drop (?:the|this) (?:goal|plan|task)|stop (?:the|this|working on)\b)|(?:先)?(?:停下|停止|暂停|放弃|取消)(?:之前|前面|原来|当前|这个|旧的)|(?:现在)?(?:改做|换成|换个任务))/i
 const ENGLISH = [
@@ -39,11 +39,9 @@ const CHINESE = [
   /^(?:只要|如果)[^。！？；\n]{0,85}(?:仍|还|已授权|可推进)[^。！？；\n]{0,85}(?:就|请)\s*继续(?:执行|推进|处理)/,
 ]
 
-/** Only an affirmative instruction in the user's own prose can arm a goal. */
-export function read(text: string): Intent | undefined {
-  const objective = text.trim()
-  // Remove quoted examples, inline code and Markdown blocks before looking for an imperative clause.
-  const prose = objective
+/** The user's prose without quotations, examples, or embedded content. */
+export function unquoted(text: string) {
+  return text
     .replace(/\r\n/g, "\n")
     .replace(/<file\b[^>]*>[\s\S]*?(?:<\/file\s*>|(?![\s\S]))/gi, " ")
     .replace(/^ {0,3}(`{3,}|~{3,})[^\n]*\n[\s\S]*?(?:^ {0,3}\1[ \t]*$|(?![\s\S]))/gm, " ")
@@ -51,9 +49,15 @@ export function read(text: string): Intent | undefined {
       /^\s*(?:(?:here (?:is|are) (?:the )?)?(?:example|file contents?|tool output|subagent report)|(?:以下是)?(?:示例|文件内容|工具输出|子任务回报))\s*[:：][^\n]*(?:\n[^\n]+)*/gim,
       " ",
     )
-    .replace(/^(?:\s*>| {4}|\t|\s*[-*+]\s|\s*\d+[.)、]\s)[^\n]*/gm, " ")
+    .replace(/^(?:\s*>| {4}|\t)[^\n]*/gm, " ")
     .replace(/`+[^`\n]*`+|“[^”]*”|‘[^’]*’|「[^」]*」|『[^』]*』|"[^"\n]*"|(?<!\w)'[^'\n]+'(?!\w)/g, " ")
     .trim()
+}
+
+/** Only an affirmative instruction in the user's own prose can arm a goal. */
+export function read(text: string): Intent | undefined {
+  const objective = text.trim()
+  const prose = unquoted(objective).replace(/^(?:\s*[-*+]\s|\s*\d+[.)、]\s)[^\n]*/gm, " ")
   const clauses = (prose.match(/[^.!?;。！？；\n]+[.!?;。！？；]?/gu) ?? []).filter((clause) => !/[?？]$/.test(clause))
   const first = clauses[0]?.trim() ?? ""
   const stop = STOP.test(first.split(/[，,]/, 1)[0]?.trim() ?? "")
