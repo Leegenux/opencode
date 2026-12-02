@@ -3,13 +3,16 @@ export * as GoalPlugin from "./goal.js"
 import { isContextOverflowFailure, Message } from "@opencode/ai/effect"
 import { define } from "@opencode/plugin/effect/plugin"
 import { Goal } from "@opencode/schema/goal"
-import { Session } from "@opencode/schema/session"
+import { SessionMessage } from "@opencode/schema/session-message"
 import { isExactRootFallback } from "@opencode/util/session-title-fallback"
 import { Cause, Clock, DateTime, Duration, Effect, FiberMap, Option, Schema, Stream } from "effect"
+import { isDeepStrictEqual } from "node:util"
 import { KeyedMutex } from "../effect/keyed-mutex.js"
 import { KV } from "../kv.js"
+import { Session } from "../session.js"
 import { PluginHooks } from "./hooks.js"
 import CONTINUATION from "./goal/continuation.txt"
+import { GoalIntent } from "./goal/intent.js"
 import JUDGE from "./goal/judge.txt"
 import KICKOFF from "./goal/kickoff.txt"
 import REMINDER from "./goal/reminder.txt"
@@ -24,14 +27,21 @@ export const WAIT_LIMIT = Duration.minutes(30)
 let processBoot: string | undefined
 const boot = () => (processBoot ??= crypto.randomUUID())
 
-type State = Goal.State
-const decodeState = Schema.decodeUnknownOption(Goal.State)
+const StoredState = Schema.Struct({ ...Goal.State.fields, activationID: Schema.optionalKey(SessionMessage.ID) })
+type State = typeof StoredState.Type
+const decodeState = Schema.decodeUnknownOption(StoredState)
 // Storage key prefix of a Session's goal. Plugin storage is the plugin's own, so children and forks start without one.
 const PREFIX = "session:"
 
+const Blocker = Schema.Struct({ source: Schema.Literals(["objective", "tool"]), quote: Schema.String })
+const decodeBlocker = Schema.decodeUnknownOption(Blocker)
+const reportedStop =
+  /^(?:(?:the user|you)\s+(?:asked|requested|told)(?:\s+(?:me|us))?\s+(?:to\s+(?:stop|pause|abandon|cancel)|a pause)\b|(?:用户|你)\s*(?:明确)?(?:要求|指示|让我)\s*(?:停止|暂停|放弃|取消))/i
 const Verdict = Schema.Struct({
   verdict: Schema.Literals(["done", "continue", "blocked", "paused", "wait"]),
   reason: Schema.String,
+  // Decode separately so an invalid citation still counts as an unsupported stop verdict.
+  blocker: Schema.optionalKey(Schema.Unknown),
   next_step: Schema.optionalKey(Schema.String),
   progress: Schema.optionalKey(Schema.String),
   completed: Schema.optionalKey(Schema.Array(Schema.String)),
@@ -46,6 +56,7 @@ export const Plugin = define({
   id: "opencode.goal",
   effect: Effect.fn(function* (ctx) {
     const hooks = yield* PluginHooks.Service
+    const sessions = yield* Session.Service
     const locks = KeyedMutex.makeUnsafe<Session.ID>()
     const read = Effect.fn("GoalPlugin.read")(function* (sessionID: string) {
       return Option.getOrUndefined(decodeState(yield* ctx.storage.get(PREFIX + sessionID)))
@@ -84,7 +95,7 @@ export const Plugin = define({
         }),
       )
 
-    function newGoal(objective: string, now: number, promptID?: string): State {
+    function newGoal(objective: string, now: number, promptID?: SessionMessage.ID): State {
       return {
         id: promptID ?? crypto.randomUUID(),
         objective,
@@ -92,6 +103,7 @@ export const Plugin = define({
         rounds: 0,
         maxRounds: MAX_ROUNDS,
         boot: boot(),
+        activationID: promptID ?? SessionMessage.ID.create(),
         updatedAt: now,
         ...(promptID ? { source: "prompt" } : {}),
       }
@@ -188,25 +200,82 @@ export const Plugin = define({
               ].join("\n"),
         wait: background.length === 0 ? "" : '{"verdict":"wait","reason":"<the background result the goal needs>"}\n',
       })
-      const attempt = ctx.session.generate({ sessionID, prompt }).pipe(
-        Effect.map((result) => {
-          const verdict = parseVerdict(result.text)
-          // Without outstanding work, nothing would wake the Session to review a wait verdict again.
-          if (verdict?.verdict === "wait" && background.length === 0) return undefined
-          if (goal.source && verdict) {
-            if (!verdict.completed || !verdict.remaining) return undefined
-            if (verdict.verdict === "done" && verdict.remaining.length) return undefined
-            if (verdict.verdict === "continue" && !verdict.next_step?.trim()) return undefined
-          }
-          return verdict
-        }),
-        // The reviewer runs right after the last step, before the next step's automatic compaction, so a long final
-        // step can leave more history than the model takes.
+      const attempt = Effect.gen(function* () {
+        const result = yield* ctx.session.generate({ sessionID, prompt })
+        const verdict = parseVerdict(result.text)
+        if (!verdict) return
+        // Only the session's admitted user controls can pause on the user's behalf.
+        if (verdict.verdict === "paused") return "unsupported-stop" as const
+        const reason =
+          verdict.verdict === "blocked"
+            ? yield* blockerEvidence(sessionID, goal, Option.getOrUndefined(decodeBlocker(verdict.blocker)))
+            : verdict.reason
+        if (reason === undefined) return "unsupported-stop" as const
+        // Without outstanding work, nothing would wake the Session to review a wait verdict again.
+        if (verdict.verdict === "wait" && background.length === 0) return
+        if (goal.source) {
+          if (!verdict.completed || !verdict.remaining) return
+          if (verdict.verdict === "done" && verdict.remaining.length) return
+          if (verdict.verdict === "continue" && !verdict.next_step?.trim()) return
+        }
+        return { ...verdict, verdict: verdict.verdict, reason }
+      }).pipe(
+        // A long last step can exceed the reviewer's context before automatic compaction runs again.
         Effect.catchIf(isContextOverflowFailure, () => Effect.succeed("overflow" as const)),
       )
       const first = yield* attempt
-      if (first !== undefined) return first
-      return yield* attempt
+      if (first !== undefined && first !== "unsupported-stop") return first
+      const second = yield* attempt
+      if (second !== undefined && second !== "unsupported-stop") return second
+      if (first !== "unsupported-stop" && second !== "unsupported-stop") return
+      return {
+        verdict: "continue" as const,
+        reason: "The goal review did not establish a reason to stop",
+        next_step: goal.checkpoint?.nextStep ?? "Check the remaining work and take the next authorized step.",
+      }
+    })
+
+    const blockerEvidence = Effect.fn("GoalPlugin.blockerEvidence")(function* (
+      sessionID: Session.ID,
+      goal: State,
+      blocker: typeof Blocker.Type | undefined,
+    ) {
+      const quote = blocker?.quote.trim()
+      if (!quote || !blocker) return
+      const prose = GoalIntent.unquoted(quote)
+      if (!prose || GoalIntent.read(prose) || reportedStop.test(prose)) return
+      if (blocker.source === "objective") {
+        if (goal.objective.includes(quote) && GoalIntent.unquoted(goal.objective).includes(prose)) return quote
+        return
+      }
+      if (!goal.activationID) return
+
+      // Read the durable ordering even if compaction removed the kickoff from the model's context.
+      const messages = yield* sessions.messages({
+        sessionID,
+        type: "assistant",
+        order: "asc",
+        cursor: { id: goal.activationID, direction: "next" },
+      })
+      const tools = messages.flatMap((message) =>
+        message.type === "assistant"
+          ? message.content.flatMap((part) =>
+              part.type === "tool" && (part.state.status === "completed" || part.state.status === "error")
+                ? [{ name: part.name, state: part.state }]
+                : [],
+            )
+          : [],
+      )
+      const cited = tools.findLast(({ state }) => {
+        if (state.status === "error" && state.error.message.includes(quote)) return true
+        return state.content?.some((content) => content.type === "text" && content.text.includes(quote)) ?? false
+      })
+      if (!cited) return
+      // The same check may have been run again with a different outcome.
+      const latest = tools.findLast(
+        (tool) => tool.name === cited.name && isDeepStrictEqual(tool.state.input, cited.state.input),
+      )
+      if (latest === cited) return quote
     })
 
     // Stop-hook style loop: the runner fires this only once the Session would go idle with nothing pending, and input
@@ -263,7 +332,7 @@ export const Plugin = define({
         const next = { ...latest, checkpoint: checkpoint(latest, verdict), reason: verdict.reason }
         if (verdict.verdict === "done") return yield* update(sessionID, { ...next, status: "complete" })
         if (verdict.verdict === "wait") return yield* update(sessionID, next)
-        if (verdict.verdict !== "continue") return yield* update(sessionID, { ...next, status: "paused" })
+        if (verdict.verdict === "blocked") return yield* update(sessionID, { ...next, status: "paused" })
         if (latest.rounds >= latest.maxRounds)
           return yield* update(sessionID, {
             ...next,
@@ -458,6 +527,7 @@ export const Plugin = define({
                 }
                 if (control === "resume") {
                   if (goal?.status !== "paused") return yield* Effect.fail(new Error("No paused goal to resume."))
+                  const activationID = SessionMessage.ID.create()
                   const resumed: State = {
                     ...goal,
                     status: "active",
@@ -466,10 +536,12 @@ export const Plugin = define({
                     stalls: 0,
                     reason: undefined,
                     boot: boot(),
+                    activationID,
                   }
                   const armed = yield* update(input.sessionID, resumed)
                   return yield* ctx.session.synthetic({
                     sessionID: input.sessionID,
+                    id: activationID,
                     text: continuation(resumed, ["The user resumed the goal."]),
                     metadata: { source: "goal", goalID: armed.id, goalRevision: armed.updatedAt },
                   })
@@ -505,12 +577,14 @@ export const Plugin = define({
                   return yield* ctx.session.prompt({
                     ...input.prompt,
                     sessionID: input.sessionID,
+                    id: created.activationID,
                     text: kickoff,
                     metadata,
                     delivery: input.delivery,
                   })
                 yield* ctx.session.synthetic({
                   sessionID: input.sessionID,
+                  id: created.activationID,
                   text: kickoff,
                   description: `Goal: ${truncate(text, 120)}`,
                   metadata,
