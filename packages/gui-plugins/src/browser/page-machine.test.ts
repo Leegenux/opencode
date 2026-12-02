@@ -201,14 +201,20 @@ describe("uncommitted navigations keep the document", () => {
 
     expect(types(started.effects)).toEqual(["clear-diagnostics", "publish"])
     expect(documentGeneration(started.state)).toBe(2)
+    expect(documentTab(started.state, history)).toMatchObject({ url: "https://alpha.example/", pendingURL: "https://beta.example/", loading: true })
+
+    const oldFailure = transitionDocument(started.state, { type: "navigation.failed", url: "https://old.example/", code: -105, description: "ERR_NAME_NOT_RESOLVED", isMainFrame: true })
+    expect(documentTab(oldFailure.state, history)).toEqual(documentTab(started.state, history))
 
     const committed = replay(
-      [{ type: "navigation.committed", url: "https://beta.example/", status: 200, title: "beta" }],
+      [{ type: "navigation.committed", url: "https://beta.example/final", status: 200, title: "beta" }],
       started.state,
     )
 
     expect(types(committed.effects)).toEqual(["reset-document", "publish", "detail"])
     expect(documentGeneration(committed.state)).toBe(3)
+    expect(documentTab(committed.state, history)).toMatchObject({ url: "https://beta.example/final" })
+    expect(documentTab(committed.state, history)).not.toHaveProperty("pendingURL")
   })
 })
 
@@ -231,6 +237,29 @@ test("a popup on about:blank is not loading until it navigates away", () => {
 
   expect(documentGeneration(committed.state)).toBe(1)
   expect(isDocumentLoading(committed.state)).toBe(true)
+})
+
+test("a queued open survives the initial blank document and stopping clears its address", () => {
+  const url = "https://destination.example/"
+  const initial = createDocumentState(undefined, { url, queued: true })
+  const blank = replay(visit("about:blank", ""), initial).state
+
+  expect(documentTab(initial, history)).toMatchObject({ url: "about:blank", pendingURL: url, loading: true })
+  expect(documentTab(blank, history)).toMatchObject({ url: "about:blank", pendingURL: url, loading: true })
+
+  const stopped = transitionDocument(blank, { type: "navigation.open-cancelled" }).state
+  expect(documentTab(stopped, history)).toMatchObject({ url: "about:blank", loading: false })
+  expect(documentTab(stopped, history)).not.toHaveProperty("pendingURL")
+
+  const replacing = replay([
+    { type: "navigation.started", url, isMainFrame: true, isSameDocument: false },
+    { type: "navigation.redirected", url: "https://redirected.example/" },
+    { type: "navigation.started", url: "https://next.example/", isMainFrame: true, isSameDocument: false },
+    { type: "navigation.failed", url: "https://redirected.example/", code: -102, description: "ERR_CONNECTION_REFUSED", isMainFrame: true },
+  ], blank).state
+
+  expect(documentTab(replacing, history)).toMatchObject({ url: "about:blank", pendingURL: "https://next.example/", loading: true })
+  expect(documentTab(replacing, history)).not.toHaveProperty("loadError")
 })
 
 describe("failed documents", () => {

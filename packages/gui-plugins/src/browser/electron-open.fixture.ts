@@ -23,8 +23,10 @@ const loaded = `<!doctype html><title>Loaded</title><p>loaded</p>`
 const loading = `<!doctype html><title>Still loading</title><p>shown</p><img src="/never">`
 
 // The pages the tabs open.
-function createPages() {
+function createPages(requests: string[]) {
   return createServer((request, response) => {
+    requests.push(request.url ?? "")
+
     if (request.url === "/never" || request.url?.startsWith("/hung")) return
 
     // The server drops the connection, so Chromium fails the load at once.
@@ -32,6 +34,8 @@ function createPages() {
 
     // No content: the navigation ends without a page, as a link that becomes a download does.
     if (request.url === "/nothing") return void response.writeHead(204).end()
+
+    if (request.url === "/late-start") return void response.writeHead(302, { location: "/after-start" }).end()
 
     if (request.url === "/favicon.ico") return void response.writeHead(404).end()
     response.writeHead(200, { "content-type": "text/html" })
@@ -47,7 +51,7 @@ type Frame =
   | { type: "server.connected"; data: {} }
   | { type: "rpc.experimental.browser.control"; created: number; location: { directory: string }; data: Control }
 
-type Outcome = { type: "success" } | { type: "failure"; code: string; message: string }
+type Outcome = { type: "success"; result: Browser.Result } | { type: "failure"; code: string; message: string }
 
 const frame = (event: Frame) => `data: ${JSON.stringify({ id: `evt_${Date.now()}`, ...event })}\n\n`
 
@@ -172,7 +176,8 @@ void electron.app.whenReady().then(async () => {
   const { RefsStore } = await import("./refs")
   const { createSitePermissions } = await import("./site-permissions")
   const { createSystemMedia } = await import("./system-media")
-  const pages = createPages()
+  const requests: string[] = []
+  const pages = createPages(requests)
   // Dedicated loopback origin for the uncommitted /hung stall so it never shares Chromium's per-origin socket pool with /loading tabs.
   const hungPages = createServer((_request, _response) => undefined)
   // The session's workspace, which holds `report.html`: a page that shows and takes over a second to finish loading.
@@ -185,6 +190,8 @@ void electron.app.whenReady().then(async () => {
   const lifetime = new AbortController()
   const verifier = createHandlePath()
   const profileSession = electron.session.fromPartition("open-fixture")
+  let holdBlank: Promise<void> | undefined
+  let heldPage: Electron.WebContents | undefined
 
   // SAFETY: the site permissions, the saved tabs and the reserved refs read only `store` and its `value` and `set`.
   // oxlint-disable-next-line anti-slop/no-chained-type-assertions -- see SAFETY above
@@ -202,6 +209,18 @@ void electron.app.whenReady().then(async () => {
     create(view, window) {
       window.contentView.addChildView(view)
       view.setBounds({ x: 0, y: 0, width: 800, height: 600 })
+
+      if (holdBlank) {
+        const pending = holdBlank
+        holdBlank = undefined
+        heldPage = view.webContents
+        const load = view.webContents.loadURL.bind(view.webContents)
+        view.webContents.loadURL = async (url, options) => {
+          if (url === "about:blank") await pending
+
+          return load(url, options)
+        }
+      }
 
       return {
         id: "embed",
@@ -232,6 +251,7 @@ void electron.app.whenReady().then(async () => {
   const shown: { tabID: string; reveal: string }[] = []
   // What the pane wrote to the desktop log.
   const logged: string[] = []
+  const errors: string[] = []
 
   const pane = createBrowserPane({
     toolbar: false,
@@ -252,6 +272,8 @@ void electron.app.whenReady().then(async () => {
 
       if (event.type === "state" && event.state) reported.push([...event.state.tabs])
 
+      if (event.type === "state" && event.error) errors.push(event.error)
+
       if (event.type === "activity") shown.push({ tabID: event.tabID, reveal: event.reveal })
     },
   })
@@ -260,7 +282,7 @@ void electron.app.whenReady().then(async () => {
   // What the first attachment asked of the server, before the registration at the end asks again.
   const startup = { ...api.startup }
   const last = () => reported.at(-1) ?? []
-  const view = (tab: Browser.Tab) => ({ url: tab.url, loading: tab.loading, failed: tab.loadError !== undefined })
+  const view = (tab: Browser.Tab) => ({ url: tab.pendingURL ?? tab.url, loading: tab.loading, failed: tab.loadError !== undefined })
   const tab = (address: string) => last().find((item) => item.url.endsWith(address))
   const settle = <A>(work: Promise<A>) => work.then((value) => ({ value }), (error: Error) => ({ error: error.message }))
 
@@ -288,7 +310,15 @@ void electron.app.whenReady().then(async () => {
 
   // A plugin: the handle it gets is its only way to close the tab again.
   const handed = async (address: string, stands: (item: Browser.Tab) => boolean) => {
+    const known = new Set(last().map((item) => item.id))
     const opened = await settle(pane.createTab(win.id, "binding", "plugin", `${origin}${address}`))
+
+    if (address === "/nothing") {
+      await until(() => !last().some((item) => !known.has(item.id)), 5_000)
+
+      return { opened: "value" in opened ? "handle" : opened.error, left: last().some((item) => !known.has(item.id)) }
+    }
+
     // Its tab says how the load stands: still under way, or failed.
     await until(() => "error" in opened || last().some((item) => item.url.endsWith(address) && stands(item)), 3_000)
     const listed = tab(address)
@@ -334,6 +364,60 @@ void electron.app.whenReady().then(async () => {
     hung: await asked({ type: "tabs.open", url: `${hungOrigin}/hung?agent` }, "/hung?agent", false),
   }
 
+  const delayedOpen = async (path: string, next?: "stop" | "close" | "replace" | "fail") => {
+    const gate = Promise.withResolvers<void>()
+    holdBlank = gate.promise
+    const known = new Set(last().map((item) => item.id))
+    const start = reported.length
+    const errorStart = errors.length
+    const started = performance.now()
+    const answer = await api.agent({ type: "tabs.open", url: origin + path })
+    const elapsed = performance.now() - started
+    const native = heldPage
+    const first = reported.slice(start).flatMap((tabs) => tabs.filter((item) => !known.has(item.id)))[0]
+    const atDeadline = last().find((item) => item.id === first?.id)
+    const alive = !!native && !native.isDestroyed()
+    const listed = next === undefined ? await api.agent({ type: "tabs.list" }) : undefined
+
+    const replacement = next === "replace" && atDeadline
+      ? pane.command(win.id, "binding", { type: "navigate", tabID: atDeadline.id, url: `${origin}/replacement` })
+      : undefined
+
+    try {
+      if (next === "stop" && atDeadline) await pane.command(win.id, "binding", { type: "stop", tabID: atDeadline.id })
+
+      if (next === "close" && atDeadline) await pane.command(win.id, "binding", { type: "tabs.close", tabID: atDeadline.id })
+    } finally {
+      if (next === "fail") gate.reject(new Error("The test could not create the initial document"))
+      else gate.resolve()
+    }
+
+    await replacement
+    const destination = next === "stop" ? "about:blank" : `${origin}${next === "replace" ? "/replacement" : "/after-start"}`
+
+    if (alive) await until(() => {
+      if (next === "close" || next === "fail") return native.isDestroyed()
+
+      return !native.isDestroyed() && native.getURL() === destination && last().some((item) => item.id === first?.id && item.url === destination && !item.loading)
+    }, 5_000)
+
+    const final = last().find((item) => item.id === first?.id)
+    const destroyed = native?.isDestroyed()
+
+    return {
+      first, atDeadline, alive, answer, listed, elapsed, final, destroyed,
+      nativeURL: alive && !destroyed ? native.getURL() : undefined,
+      requests: requests.filter((url) => url === path).length,
+      errors: errors.slice(errorStart),
+    }
+  }
+
+  const late = await delayedOpen("/late-start")
+  const stopped = await delayedOpen("/stopped-start", "stop")
+  const closed = await delayedOpen("/closed-start", "close")
+  const replaced = await delayedOpen("/replaced-start", "replace")
+  const failedSetup = await delayedOpen("/failed-start", "fail")
+
   // The window registers again with the inventory it last took in, as when its session moves or its server signs in
   // again, while the reports of the tabs opened since are still on their way to it.
   const held = last().map((item) => item.url)
@@ -343,6 +427,7 @@ void electron.app.whenReady().then(async () => {
   process.stdout.write(
     `${JSON.stringify({
       origin,
+      hungOrigin,
       startup,
       person,
       registered,
@@ -350,15 +435,20 @@ void electron.app.whenReady().then(async () => {
       committed: reported.some((tabs) => tabs.some((item) => item.url === `${origin}/loading`)),
       plugin,
       agent,
+      late,
+      stopped,
+      closed,
+      replaced,
+      failedSetup,
       logged,
     })}\n`,
   )
-  await pane.dispose()
   lifetime.abort()
   api.close()
   hungPages.closeAllConnections()
   hungPages.close()
   pages.closeAllConnections()
   pages.close()
+  await pane.dispose()
   electron.app.quit()
 })

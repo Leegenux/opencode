@@ -405,11 +405,12 @@ function transitionAttached(state: AttachedBinding, event: BindingEvent): Bindin
     const beside = event.beside
 
     // A tab the binding lists already keeps its place, and one that nothing here opened goes to the end.
-    if (!beside || state.tabs.has(event.tabID) || !state.tabs.has(beside.tabID))
-      return {
-        state: { ...state, tabs: new Map(state.tabs).set(event.tabID, slot), nextAttempt: event.attempt + 1 },
-        effects: [],
-      }
+    if (!beside || state.tabs.has(event.tabID) || !state.tabs.has(beside.tabID)) {
+      const next = { ...state, tabs: new Map(state.tabs).set(event.tabID, slot), nextAttempt: event.attempt + 1 }
+
+      return event.tab.pendingURL ? publish(next) : { state: next, effects: [] }
+    }
+
     const after = placedAfter(Array.from(state.tabs.keys()), state.openers, beside.tabID, beside.front)
     const entries = Array.from(state.tabs)
     const index = entries.findIndex(([tabID]) => tabID === after) + 1
@@ -483,7 +484,7 @@ function transitionAttached(state: AttachedBinding, event: BindingEvent): Bindin
     status: "unloaded",
     tab: {
       id: event.tabID,
-      url: latest.url || slot.url || "about:blank",
+      url: latest.url === "about:blank" && latest.pendingURL ? latest.pendingURL : latest.url || slot.url || "about:blank",
       title: latest.title,
       loading: false,
       loadError: "page_crashed",

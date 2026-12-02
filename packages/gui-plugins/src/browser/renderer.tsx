@@ -547,7 +547,9 @@ const setup: Plugin.Setup<typeof definition> = (ctx) => {
       },
       label: () => (
         <div class="flex items-center gap-1.5">
-          <PageIcon icon={icon()} />
+          <Show when={model()?.tab({ key: session }, id)?.pendingURL && !icon()} fallback={<PageIcon icon={icon()} />}>
+            <Loader class="size-4 shrink-0" role="status" aria-label={ctx.t("common.loading")} />
+          </Show>
           <span class="max-w-40 truncate">{text()}</span>
           <Show when={model()?.asking({ key: session }, id) ? "prompt.tab" : model()?.unseen({ key: session }, id) && "tab.activity"}>
             {(status) => <span role="img" aria-label={ctx.t(status())} class="size-1.5 shrink-0 rounded-full" classList={{ "bg-v2-state-fg-warning": status() === "prompt.tab", "bg-v2-state-fg-info": status() === "tab.activity" }} />}

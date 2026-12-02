@@ -115,6 +115,7 @@ export default function SessionBrowserPane(props: {
   const visible = () => panel.visible()
   const state = () => props.model.tab(props.session, props.tab().id)
   const address = () => (state()?.url === "about:blank" ? "" : (state()?.url ?? ""))
+  const inputAddress = () => state()?.pendingURL ?? address()
   const failed = () => !!state()?.loadError
 
   // The page that did not load, as the page area explains it.
@@ -821,7 +822,7 @@ export default function SessionBrowserPane(props: {
           back={!!state()?.canGoBack}
           forward={!!state()?.canGoForward}
           loading={!!state()?.loading}
-          reloadable={!!address()}
+          reloadable={!!inputAddress()}
           go={(direction) => {
             const tab = state()
 
@@ -838,7 +839,7 @@ export default function SessionBrowserPane(props: {
           model={props.model}
           page={() => ({
             tabID: state()?.id,
-            url: address(),
+            url: inputAddress(),
             loading: !!state()?.loading,
             generation: state()?.generation ?? 0,
             error: props.model.error(props.session),
@@ -849,7 +850,7 @@ export default function SessionBrowserPane(props: {
           navigate={(url, tabID) => {
             if (tabID) command({ type: "navigate", tabID, url })
           }}
-          siteless={() => !!page()?.retryOnly}
+          siteless={() => !!page()?.retryOnly || inputAddress() !== address()}
           // Site information describes one page: another tab or URL closes it, and opening it reads anew.
           site={() => (
             <Show when={`${props.session.key}\n${state()?.id}\n${address()}`} keyed>

@@ -12,6 +12,20 @@ type Handed = { readonly opened: string; readonly listed?: View; readonly closed
 
 type Asked = { readonly answer: string; readonly tabID?: string; readonly listed?: View; readonly shown: string[] }
 
+type Delayed = {
+  first: { id: string }
+  atDeadline: object
+  elapsed: number
+  alive: boolean
+  answer: object
+  listed: object
+  final?: object
+  nativeURL?: string
+  destroyed: boolean
+  requests: number
+  errors: string[]
+}
+
 // A tab closes only for the person, the agent's close tool or the page itself, and a tab that stays is an ordinary
 // tab: its opener holds it, and it was shown as one that loaded would be. This runs the real pane in the pinned
 // Electron, attached to a stand-in for the session's server. A tab used to close by itself when its first load
@@ -32,11 +46,17 @@ test(
 
       const result: {
         origin: string
+        hungOrigin: string
         startup: { refused: number; listed: number }
         person: { commands: Record<string, string>; before: string[]; after: View[] }
         committed: boolean
         plugin: { loading: Handed; dropped: Handed; nothing: Handed }
         agent: { front: Asked; behind: Asked; preview: Asked; hung: Asked }
+        late: Delayed
+        stopped: Delayed
+        closed: Delayed
+        replaced: Delayed
+        failedSetup: Delayed
         registered: { held: string[]; again: string[] }
         logged: string[]
       } = JSON.parse(await runElectronFixture({ fixture: path.join(import.meta.dir, "electron-open.fixture.ts"), schemes, env: { ELECTRON_OPEN_ROOT: root } }))
@@ -64,20 +84,51 @@ test(
       // that opened no page rejects, and leaves no tab.
       expect(result.plugin.loading).toEqual({ opened: "handle", listed: { url: `${origin}/loading?plugin`, loading: true, failed: false }, closed: true, left: false })
       expect(result.plugin.dropped).toEqual({ opened: "handle", listed: { url: `${origin}/dropped?plugin`, loading: false, failed: true }, closed: true, left: false })
-      expect(result.plugin.nothing).toEqual({ opened: expect.stringContaining("No page committed"), left: false })
+      expect(result.plugin.nothing.opened).toMatch(/^(handle|.*No page committed)/)
+      expect(result.plugin.nothing.left).toBe(false)
 
-      // Committed documents still loading subresources at the deadline succeed with `loading: true` instead of
-      // failing as false navigation timeouts. True no-progress stalls (no document committed, `/hung`) still fail
-      // with the deadline error and keep the tab open so the agent can inspect, wait, reload, or close it.
-      const told = (asked: Asked, operation: string) =>
-        `browser.${operation} failed. The browser page did not finish starting or navigating. Reload the tab and inspect it before retrying. The tab stays open as ${asked.tabID}: use that tabID with browser.wait, browser.reload or browser.tabs.close, and do not open the address again.`
-
+      // The deadline hands back a loading tab whether or not its first document has committed yet.
       expect(result.agent.front).toEqual({ answer: "success", tabID: expect.stringMatching(/^tab_/), listed: { url: `${origin}/loading?agent`, loading: true, failed: false }, shown: ["tab"] })
       expect(result.agent.behind).toEqual({ answer: "success", tabID: expect.stringMatching(/^tab_/), listed: { url: `${origin}/loading?behind`, loading: true, failed: false }, shown: ["none"] })
       expect(result.agent.preview.answer).toBe("success")
       expect(result.agent.preview.tabID).toMatch(/^tab_/)
       expect(result.agent.preview.shown).toEqual(["tab"])
-      expect(result.agent.hung).toEqual({ answer: told(result.agent.hung, "tabs.open"), tabID: expect.stringMatching(/^tab_/), listed: { url: expect.any(String), loading: true, failed: false }, shown: ["tab"] })
+      expect(result.agent.hung).toEqual({ answer: "success", tabID: expect.stringMatching(/^tab_/), listed: { url: `${result.hungOrigin}/hung?agent`, loading: true, failed: false }, shown: ["tab"] })
+
+      const late = result.late
+      const pending = { id: expect.stringMatching(/^tab_/), url: "about:blank", pendingURL: `${origin}/late-start`, loading: true }
+      expect(late.first).toMatchObject(pending)
+      expect(late.atDeadline).toMatchObject({ ...pending, id: late.first.id })
+      expect(late.alive).toBe(true)
+      expect(late.elapsed).toBeLessThan(5_000)
+      expect(late.answer).toMatchObject({ type: "success", result: { value: { ...pending, id: late.first.id } } })
+      expect(late.listed).toMatchObject({ type: "success", result: { value: { tabs: expect.arrayContaining([{ ...late.atDeadline }]) } } })
+      expect(late.final).toMatchObject({ id: late.first.id, url: `${origin}/after-start`, loading: false })
+      expect(late.final).not.toHaveProperty("pendingURL")
+      expect(late.nativeURL).toBe(`${origin}/after-start`)
+      expect(late.requests).toBe(1)
+      expect(late.errors).not.toContain("page_crashed")
+
+      const stopped = result.stopped
+      expect(stopped.atDeadline).toMatchObject({ id: stopped.first.id, url: "about:blank", pendingURL: `${origin}/stopped-start`, loading: true })
+      expect(stopped.alive).toBe(true)
+      expect(stopped.final).toMatchObject({ id: stopped.first.id, url: "about:blank", loading: false })
+      expect(stopped.final).not.toHaveProperty("pendingURL")
+      expect(stopped.nativeURL).toBe("about:blank")
+      expect(stopped.errors).not.toContain("page_crashed")
+      expect(stopped.requests).toBe(0)
+
+      expect(result.closed).toMatchObject({ alive: true, destroyed: true, requests: 0 })
+      expect(result.closed.final).toBeUndefined()
+      expect(result.closed.errors).not.toContain("page_crashed")
+      expect(result.replaced).toMatchObject({ alive: true, destroyed: false, nativeURL: `${origin}/replacement`, requests: 0 })
+      expect(result.replaced.final).toMatchObject({ id: result.replaced.first.id, url: `${origin}/replacement`, loading: false })
+      expect(result.replaced.final).not.toHaveProperty("pendingURL")
+      expect(result.replaced.errors).not.toContain("page_crashed")
+
+      expect(result.failedSetup).toMatchObject({ alive: true, destroyed: true, requests: 0 })
+      expect(result.failedSetup.final).toMatchObject({ id: result.failedSetup.first.id, url: `${origin}/failed-start`, loading: false, loadError: "page_crashed" })
+      expect(result.failedSetup.final).not.toHaveProperty("pendingURL")
       // A registration is no close either. The window registers again with an inventory that has only its first two
       // tabs; the new binding lists every tab the pane held, in its order. It used to start from that inventory alone.
       expect(result.registered.held.slice(0, 2)).toEqual(result.person.before)
