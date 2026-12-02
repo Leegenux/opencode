@@ -1152,10 +1152,12 @@ test("keeps Stop available and hides the empty state while a blank page loads", 
 test("shows a new tab's pending link in the address field until it stops or commits", async ({ page }) => {
   const root = page.getByTestId("browser-pane-fixture")
   const address = root.getByRole("combobox", { name: "Browser address", exact: true })
+
   const report = async () => {
     await root.getByRole("button", { name: "Delay navigation", exact: true }).click()
     await root.getByRole("button", { name: "Loading page", exact: true }).click()
   }
+
   await report()
   await expect(address).toHaveValue("https://destination.example/")
   await expect(root.getByRole("button", { name: "Site information", exact: true })).toHaveCount(0)
