@@ -93,7 +93,13 @@ const run = Effect.fnUntraced(function* (seed?: Goal.State) {
         reload: () => Effect.die("unused command.reload"),
       },
     }),
-  ).pipe(Effect.provide(PluginHooks.layer))
+  ).pipe(
+    Effect.provide(PluginHooks.layer),
+    // SAFETY: the watchdog fixture never judges a goal. A history read would fail this test.
+    Effect.provideService(Session.Service, {
+      messages: () => Effect.die("Unexpected goal history read"),
+    } as unknown as Session.Interface),
+  )
   // Let the forked event watcher and startup sweep start.
   yield* Effect.yieldNow
   return {
