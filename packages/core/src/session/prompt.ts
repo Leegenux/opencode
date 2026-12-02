@@ -61,7 +61,7 @@ export const prepare = Effect.fn("SessionPrompt.prepare")(function* (request: {
   // Intent comes only from the original prompt. Caller metadata and plugin rewrites cannot supply it.
   const metadata = event.metadata
   if (metadata) delete metadata[GoalIntent.key]
-  const goal = intent && (yield* Flag.enabled("natural_goals")) ? intent : undefined
+  const goal = intent && (intent.type === "stop" || (yield* Flag.enabled("natural_goals"))) ? intent : undefined
   const files = input.files ? yield* Effect.forEach(input.files, materializeAttachment, { concurrency: 8 }) : undefined
   const requested = input.skills
   const selected = yield* Effect.gen(function* () {
