@@ -13,6 +13,7 @@ import { ServerConnection, useServers } from "@/runtime/server/registry"
 import { useGlobal } from "@/runtime/server/runtime"
 import { useSettings } from "@/settings/model"
 import { tabKey, useTabs, type Tab } from "@/shell/tabs/tabs"
+import { mouseReleasedDuringTabDrag } from "./tab-drag-input"
 import {
   applyVerticalDragCommit,
   INITIAL_VERTICAL_DRAG_STATE,
@@ -798,14 +799,16 @@ export const { use: useTabGroups, provider: TabGroupsProvider } = createSimpleCo
 
       const onMove = (moveEvent: PointerEvent) => {
         if (!activeListEl) return
+
+        const current = untrack(drag)
+
+        if (current.status === "idle" || current.pointerId !== moveEvent.pointerId) return
+
+        if (mouseReleasedDuringTabDrag(moveEvent)) return cancelDrag()
+
         const contentY = moveEvent.clientY - activeListEl.getBoundingClientRect().top
 
-        const geometry = selectNeedsDragMeasurement(
-          untrack(drag),
-          moveEvent.pointerId,
-          moveEvent.clientX,
-          moveEvent.clientY,
-        )
+        const geometry = selectNeedsDragMeasurement(current, moveEvent.pointerId, moveEvent.clientX, moveEvent.clientY)
           ? measureGeometry(activeListEl)
           : undefined
 
