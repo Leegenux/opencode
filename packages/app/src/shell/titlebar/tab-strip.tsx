@@ -32,6 +32,7 @@ import { createTabComposerState } from "@/composer/persistence"
 import { base64Encode } from "@opencode/util/encode"
 import { showToast } from "@/shell/notifications/toast"
 import { adjacentTabKey, mergeVisibleTabOrder } from "./tab-order"
+import { mouseReleasedDuringTabDrag, tabDragActivationDistance } from "./tab-drag-input"
 import { Button } from "@opencode/ui/button"
 import { useDialog } from "@opencode/ui/context/dialog"
 import { Dialog, DialogFooter, DialogHeader, DialogTitleGroup } from "@opencode/ui/dialog"
@@ -1159,10 +1160,9 @@ export function TitlebarTabStrip(props: {
           <DragDropProvider
             sensors={[
               PointerSensor.configure({
-                activationConstraints: (event) =>
-                  event.pointerType === "touch"
-                    ? [new PointerActivationConstraints.Distance({ value: 8 })]
-                    : [new PointerActivationConstraints.Distance({ value: 4 })],
+                activationConstraints: (event) => [
+                  new PointerActivationConstraints.Distance({ value: tabDragActivationDistance(event.pointerType) }),
+                ],
                 preventActivation: (event) =>
                   event.target instanceof Element &&
                   !!event.target.closest(
@@ -1179,6 +1179,11 @@ export function TitlebarTabStrip(props: {
               AutoScroller.configure({ acceleration: 8, threshold: vertical() ? { x: 0, y: 0.05 } : { x: 0.05, y: 0 } }),
               Feedback.configure({ dropAnimation: null }),
             ]}
+            onBeforeDragStart={(event) => {
+              const pointer = event.operation.activatorEvent
+
+              if (pointer instanceof PointerEvent && mouseReleasedDuringTabDrag(pointer)) event.preventDefault()
+            }}
             onDragStart={(event) => {
               const source = event.operation.source
 

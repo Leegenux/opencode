@@ -8,6 +8,7 @@ import {
   type TabGroupColor,
   type TabGroupsState,
 } from "./tab-groups"
+import { tabDragActivationDistance } from "./tab-drag-input"
 
 export const TAB_COMBINE_DWELL_MS = 220
 
@@ -363,9 +364,8 @@ export function selectNeedsDragMeasurement(
   y: number,
 ) {
   if (state.status !== "pending" || state.pointerId !== pointerId) return false
-  const threshold = state.pointerType === "touch" ? 8 : 4
 
-  return Math.hypot(x - state.startX, y - state.startY) >= threshold
+  return Math.hypot(x - state.startX, y - state.startY) >= tabDragActivationDistance(state.pointerType)
 }
 
 export function transitionVerticalDrag(state: VerticalDragState, event: VerticalDragEvent): VerticalDragTransition {

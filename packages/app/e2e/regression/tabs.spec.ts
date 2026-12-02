@@ -363,6 +363,48 @@ for (const [tabLayout, direction, label] of [
 }
 
 for (const tabLayout of ["horizontal", "vertical"] as const) {
+  test(`a ${tabLayout} tab double-click with slight pointer movement renames without dragging`, async ({ page }) => {
+    await mockWorkspace(page, {
+      name: "Tabs",
+      sessions: [a, b],
+      seed: {
+        tabs: [a.id, b.id],
+        settings: { appearance: { tabLayout }, general: { tabGroups: tabLayout === "vertical" } },
+      },
+    })
+    await page.goto(sessionHref(b.id))
+
+    const titles = page.locator("[data-titlebar-tab-slot] [data-titlebar-tab-title]")
+    const second = page.locator(`[data-titlebar-tab-slot]:has(a[href="${sessionHref(b.id)}"])`)
+    const title = second.locator('[data-slot="tab-title"]')
+    await expect(titles).toHaveText([a.title, b.title])
+    await expect(second).toHaveAttribute("data-active", "true")
+
+    const titleBox = await title.boundingBox()
+
+    if (!titleBox) throw new Error("tab title has no bounding box")
+    const x = titleBox.x + titleBox.width / 2
+    const y = titleBox.y + titleBox.height / 2
+
+    await page.mouse.click(x, y)
+    await page.mouse.down({ clickCount: 2 })
+    await page.mouse.move(x + 5, y)
+    await page.mouse.up({ clickCount: 2 })
+    await expect(title).toHaveAttribute("contenteditable", "plaintext-only")
+    await expect(title).toBeFocused()
+    await expect(titles).toHaveText([a.title, b.title])
+
+    await title.press("Escape")
+    await expect(title).not.toHaveAttribute("contenteditable", "plaintext-only")
+    await page.mouse.move(x, y)
+    await page.mouse.down()
+    await page.mouse.move(tabLayout === "horizontal" ? x - 12 : x, tabLayout === "vertical" ? y - 12 : y)
+    await expect(second.locator('[data-titlebar-tab][data-dragging="true"]')).not.toHaveCount(0)
+    await page.keyboard.press("Escape")
+    await page.mouse.up()
+    await expect(titles).toHaveText([a.title, b.title])
+  })
+
   test(`a ${tabLayout} tab can be renamed again while its previous rename is still saving`, async ({ page }) => {
     await mockWorkspace(page, { name: "Tabs", sessions: [a, b], seed: { settings: { appearance: { tabLayout } } } })
     await page.goto(sessionHref(a.id))
