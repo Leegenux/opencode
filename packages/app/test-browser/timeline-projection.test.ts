@@ -1,6 +1,7 @@
 import { describe, expect, test } from "bun:test"
 import type { SessionMessageAssistant, SessionMessageInfo, SessionStatus } from "@opencode/client/promise"
-import { createComputed, createRoot } from "solid-js"
+import { Predicate } from "effect"
+import { batch, createComputed, createRoot } from "solid-js"
 import { createStore, produce } from "solid-js/store"
 import {
   createReactiveTimelineProjection,
@@ -22,25 +23,163 @@ const assistant = (id: string, content: SessionMessageAssistant["content"]): Ses
   content,
 })
 
+test.each(["finished turn", "current turn"] as const)(
+  "adding a live tool does not read unchanged tools in a %s",
+  (location) => {
+    createRoot((dispose) => {
+      let toolReads = 0
+
+      const existing = assistant(
+        "earlier",
+        Array.from({ length: 128 }, (_, index) => ({
+          type: "tool" as const,
+          id: `read-${index}`,
+          name: "read",
+          get state() {
+            toolReads++
+
+            return { status: "completed" as const, input: {}, content: [], metadata: {} }
+          },
+          time: { created: 2 },
+        })),
+      )
+
+      const user: SessionMessageInfo = { id: "first", type: "user", text: "Read the files", time: { created: 1 } }
+      const current: SessionMessageInfo = { id: "current", type: "user", text: "Keep going", time: { created: 3 } }
+
+      const [state, setState] = createStore<{ messages: SessionMessageInfo[] }>({
+        messages: [user, existing, ...(location === "finished turn" ? [current] : []), assistant("live", [])],
+      })
+
+      const projection = createTimelineProjection({
+        sessionMessages: () => state.messages,
+        status: () => ({ type: "busy" }),
+        reasoningMode: () => "compact",
+        timelineDetail: () => timelinePresets.find((preset) => preset.id === "compact")!.value,
+      })
+
+      const previousRows = projection.rows()
+      expect(toolReads).toBeGreaterThan(0)
+      toolReads = 0
+
+      setState(
+        "messages",
+        (message) => message.id === "live",
+        produce((message) => {
+          if (message.type !== "assistant") return
+          message.content.push({
+            type: "tool",
+            id: "run",
+            name: "shell",
+            state: { status: "running", input: { command: "pwd" }, metadata: {} },
+            time: { created: 4 },
+          })
+        }),
+      )
+
+      const rows = projection.rows()
+      expect(rows).not.toBe(previousRows)
+      expect(
+        rows.some((row) => {
+          if (!Predicate.isTagged(row, "AssistantPart")) return false
+          const refs = row.group.type === "part" ? [row.group.ref] : row.group.refs
+
+          return refs.some((ref) => ref.messageID === "live" && ref.partID === "run")
+        }),
+      ).toBe(true)
+      expect(toolReads).toBe(0)
+
+      if (location === "finished turn") expect(rows[1]).toBe(previousRows[1])
+      dispose()
+    })
+  },
+)
+
+test("publishes only the delivered turn when a steer and its first step arrive together", () => {
+  createRoot((dispose) => {
+    const compact = timelinePresets.find((preset) => preset.id === "compact")!.value
+
+    const detail = {
+      ...compact,
+      commentary: { placement: "grouped" as const },
+      tools: { ...compact.tools, placement: "grouped" as const },
+    }
+
+    const [state, setState] = createStore<{ messages: SessionMessageInfo[]; pending: ReadonlySet<string> }>({
+      messages: [
+        { id: "first", type: "user", text: "Start", time: { created: 1 } },
+        assistant("first-step", [{ type: "text", text: "Working" }]),
+        { id: "steer", type: "user", text: "Read the file", time: { created: 3 } },
+      ],
+      pending: new Set(["steer"]),
+    })
+
+    const projection = createTimelineProjection({
+      sessionMessages: () => state.messages,
+      status: () => ({ type: "busy" }),
+      reasoningMode: () => "compact",
+      timelineDetail: () => detail,
+      pendingInputIDs: () => state.pending,
+    })
+
+    const published: [string | undefined, string | undefined, string | undefined, string | undefined][] = []
+    createComputed(() => {
+      const phases = projection.turnPhaseByID()
+
+      const row = projection
+        .rows()
+        .find((row) => Predicate.isTagged(row, "AssistantPart") && row.userMessageID === "steer")
+
+      published.push([
+        projection.activeMessageID(),
+        phases.get("first")?.status,
+        phases.get("steer")?.status,
+        Predicate.isTagged(row, "AssistantPart") ? row.group.key : undefined,
+      ])
+    })
+    published.length = 0
+
+    batch(() => {
+      setState("pending", new Set<string>())
+      setState(
+        "messages",
+        state.messages.length,
+        assistant("steer-step", [
+          { type: "text", text: "Opening the file" },
+          {
+            type: "tool",
+            id: "read",
+            name: "read",
+            state: { status: "running", input: {}, metadata: {} },
+            time: { created: 4 },
+          },
+        ]),
+      )
+    })
+
+    expect(published).toEqual([["steer", "idle", "working", "context:steer-step:steer-step:text:0"]])
+    dispose()
+  })
+})
+
 for (const factory of [createTimelineProjection, createReactiveTimelineProjection]) {
   describe(factory.name, () => {
     test("only crosses the renderable boundary on text deltas, while retaining live content", () => {
       createRoot((dispose) => {
         let visits = 0
+        const historyContent = [{ type: "text" as const, text: "History remains visible." }]
 
         const [state, setState] = createStore<{ messages: SessionMessageInfo[] }>({
           messages: [
+            { id: "old", type: "user", text: "history", time: { created: 0 } },
             {
-              id: "old",
-              type: "user",
-              text: "history",
-              get time() {
+              ...assistant("old-answer", []),
+              get content() {
                 visits++
 
-                return { created: 0 }
+                return historyContent
               },
             },
-            assistant("old-answer", [{ type: "text", text: "History remains visible." }]),
             { id: "user", type: "user", text: "question", time: { created: 1 } },
             assistant("answer", [{ type: "text", text: "" }]),
           ],
@@ -65,6 +204,7 @@ for (const factory of [createTimelineProjection, createReactiveTimelineProjectio
           )
 
         const empty = projection.rows()
+        expect(visits).toBeGreaterThan(0)
         visits = 0
         update(" \n\t")
         expect(projection.rows()).toBe(empty)
@@ -72,7 +212,7 @@ for (const factory of [createTimelineProjection, createReactiveTimelineProjectio
         update("The first visible answer.")
         const visible = projection.rows()
         expect(visible.length).toBe(empty.length + 1)
-        expect(visits).toBeGreaterThan(0)
+        expect(visits).toBe(0)
         visits = 0
         update("The first visible answer. More streamed words.")
         expect(projection.rows()).toBe(visible)
@@ -82,7 +222,7 @@ for (const factory of [createTimelineProjection, createReactiveTimelineProjectio
         })
         update("")
         expect(projection.rows()).toEqual(empty)
-        expect(visits).toBeGreaterThan(0)
+        expect(visits).toBe(0)
         dispose()
       })
     })

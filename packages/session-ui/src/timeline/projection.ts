@@ -56,6 +56,8 @@ type Content = SessionMessageAssistant["content"][number]
 
 type Tool = Extract<Content, { type: "tool" }>
 
+type Turn = { id: string; user?: SessionMessageUser; shell?: SessionMessageShell; entries: Entry[] }
+
 type GroupRow = Extract<TimelineRow.TimelineRow, { _tag: "AssistantPart" }>
 
 type PriorGroup = { index: number; row: GroupRow }
@@ -168,61 +170,126 @@ export function createReactiveTimelineProjection(input: {
   const userContextByID = createMemo(() => indexUserContext(input.sessionMessages()))
   const assistantMessagesByParent = createMemo(() => indexAssistantMessages(input.sessionMessages()))
 
-  // Row structure depends on the empty/non-empty boundary, not each text delta.
-  // Keep the original content objects so row renderers still read live text.
-  const textParts = mapArray(
-    messageParts(input.sessionMessages, (message) =>
-      message.type === "assistant" ? message.content.filter((content) => content.type !== "tool") : [],
-    ),
-    (content) => {
-      // A memo here went stale on every streamed delta, which marked the projection below pending; Solid then
-      // re-checked each of its thousands of sources to find nothing changed. A signal set from a computation
-      // notifies only when visibility actually flips.
-      const [visible, setVisible] = createSignal(false)
-      createComputed(() => setVisible(!!content.text.trim()))
+  const topology = createMemo((previous: ReturnType<typeof collectTimelineTurns> | undefined) => {
+    const next = collectTimelineTurns(input.sessionMessages(), input.pendingInputIDs?.(), input.turnDiffs?.())
 
-      return [content, visible] as const
+    if (!previous) return next
+
+    const byID = new Map(previous.turns.map((turn) => [turn.id, turn] as const))
+
+    const turns = next.turns.map((turn) => {
+      const prior = byID.get(turn.id)
+
+      return prior && sameTurn(prior, turn) ? prior : turn
+    })
+
+    return {
+      ...next,
+      turns:
+        turns.length === previous.turns.length && turns.every((turn, index) => turn === previous.turns[index])
+          ? previous.turns
+          : turns,
+    }
+  })
+
+  const turns = createMemo(() => topology().turns)
+  const activeMessageID = createMemo(() => topology().activeMessageID)
+  const openRun = createMemo(() => topology().openRun)
+  const showReasoning = createMemo(() => input.reasoningMode() !== "hidden")
+  const detail = () => input.timelineDetail?.()
+  const idle: SessionStatus = { type: "idle" }
+  const factOf = placeFacts(input.sessionMessages, input.scriptDiffs)
+
+  const projected = mapArray(turns, (turn) => {
+    const steps = turn.entries.flatMap((entry) => (entry.type === "assistant" ? [entry] : []))
+    const lastRun = steps.at(-1)?.run ?? 0
+    const messages = steps.map((entry) => entry.message)
+
+    // A text delta only changes row structure when it crosses the empty/non-empty boundary.
+    const textParts = mapArray(
+      messageParts(
+        () => messages,
+        (message) => (message.type === "assistant" ? message.content.filter((part) => part.type !== "tool") : []),
+      ),
+      (content) => {
+        const [visible, setVisible] = createSignal(false)
+        createComputed(() => setVisible(!!content.text.trim()))
+
+        return [content, visible] as const
+      },
+    )
+
+    const textVisible = createMemo(() => new Map<Content, Accessor<boolean>>(textParts()))
+    // Row assembly can read these in the same batch as delivery of a pending input.
+    const isActive = createMemo(() => activeMessageID() === turn.id)
+    const isOpenRun = createMemo(() => openRun() === lastRun)
+
+    const phase = createMemo(
+      () => {
+        const active = isActive()
+
+        return turnPhase(
+          turn.entries,
+          active,
+          active ? input.status() : idle,
+          thinkingPlacement(detail(), showReasoning()),
+        )
+      },
+      undefined,
+      { equals: sameTurnPhase },
+    )
+
+    const rows = createMemo(() =>
+      projectTurn(
+        turn,
+        phase(),
+        isOpenRun() ? lastRun : lastRun + 1,
+        showReasoning(),
+        input.shellToolDefaultOpen?.() ?? false,
+        input.editToolDefaultOpen?.() ?? false,
+        (content, showReasoning, detail, placeOf) =>
+          content.type === "tool"
+            ? renderable(content, showReasoning, detail, placeOf)
+            : (content.type === "text" || (detail ? detail.thinking.placement !== "hidden" : showReasoning)) &&
+              textVisible().get(content)!(),
+        detail(),
+        factOf,
+      ),
+    )
+
+    return { id: turn.id, phase, rows }
+  })
+
+  const separate = createMemo(() => separateNotices(input.sessionMessages(), detail()))
+
+  // Rows read their turn's phase, so a recomputed projection that leaves every phase as it was notifies none of them.
+  const turnPhaseByID = createMemo(
+    () => new Map(projected().map((turn) => [turn.id, turn.phase()] as const)),
+    undefined,
+    {
+      equals: (previous, next) =>
+        previous.size === next.size &&
+        [...next].every(([id, phase]) => {
+          const prior = previous.get(id)
+
+          return !!prior && sameTurnPhase(prior, phase)
+        }),
     },
   )
 
-  const textVisible = createMemo(() => new Map<Content, Accessor<boolean>>(textParts()))
-  const factOf = placeFacts(input.sessionMessages, input.scriptDiffs)
-
-  const projection = createMemo(() =>
-    Timeline.constructSessionMessageRows(
-      input.sessionMessages(),
-      input.reasoningMode() !== "hidden",
-      input.status(),
-      input.pendingInputIDs?.(),
-      input.shellToolDefaultOpen?.() ?? false,
-      input.editToolDefaultOpen?.() ?? false,
-      (content, showReasoning, detail, placeOf) =>
-        content.type === "tool"
-          ? renderable(content, showReasoning, detail, placeOf)
-          : (content.type === "text" || (detail ? detail.thinking.placement !== "hidden" : showReasoning)) &&
-            textVisible().get(content)!(),
-      input.timelineDetail?.(),
-      input.queuedCompactionIDs?.(),
-      input.turnDiffs?.(),
-      factOf,
-    ),
-  )
-
-  const activeMessageID = createMemo(() => projection().activeMessageID)
-
-  // Rows read their turn's phase, so a recomputed projection that leaves every phase as it was notifies none of them.
-  const turnPhaseByID = createMemo(() => projection().turnPhaseByID, undefined, {
-    equals: (previous, next) =>
-      previous.size === next.size &&
-      [...next].every(([id, phase]) => {
-        const prior = previous.get(id)
-
-        return !!prior && sameTurnPhase(prior, phase)
-      }),
-  })
-
   const rows = createMemo((previous: TimelineRow.TimelineRow[] | undefined) =>
-    reuseTimelineRows(previous, projection().rows),
+    reuseTimelineRows(
+      previous,
+      assembleTimelineRows(
+        topology(),
+        projected().map((turn) => ({ id: turn.id, rows: turn.rows() })),
+        input.status(),
+        input.pendingInputIDs?.(),
+        input.queuedCompactionIDs?.() ?? [],
+        detail(),
+        separate(),
+      ),
+    ),
   )
 
   const rowByKey = createMemo(() => new Map(rows().map((row) => [TimelineRow.key(row), row] as const)))
@@ -268,6 +335,297 @@ export function createReactiveTimelineProjection(input: {
   }
 }
 
+function collectTimelineTurns(
+  messages: SessionMessageInfo[],
+  pendingInputIDs?: ReadonlySet<string>,
+  turnDiffs = false,
+) {
+  const turns: Turn[] = []
+  const turnByUserID = new Map<string, Turn>()
+  const leading: Notice[] = []
+  let current: Turn | undefined
+  let openRun = 0
+  // Everything since the last idle marker is one turn, including prompts steered in meanwhile.
+  let execution: { opener: string; turn: Turn; files: Set<string> } | undefined
+
+  messages.forEach((message) => {
+    if (isNotice(message)) {
+      if (current) current.entries.push({ type: "notice", message })
+
+      if (!current) leading.push(message)
+
+      return
+    }
+
+    if (message.type === "shell") {
+      const turn: Turn = { id: message.id, shell: message, entries: [] }
+      turns.push(turn)
+      current = turn
+
+      return
+    }
+
+    if (message.type === "user") {
+      if (turnByUserID.has(message.id)) return
+      const turn: Turn = { id: message.id, user: message, entries: [] }
+      turns.push(turn)
+      turnByUserID.set(message.id, turn)
+      current = turn
+
+      // Undelivered input has not joined the turn yet.
+      if (!pendingInputIDs?.has(message.id))
+        execution = { opener: execution?.opener ?? message.id, turn, files: execution?.files ?? new Set() }
+
+      return
+    }
+
+    if (message.type === "idle") {
+      appendIdle(message)
+      openRun++
+
+      // The summary follows the turn's last prompt, after any failure the marker reports.
+      // Sorted like the diff route's git order, so the list keeps its order when the diffs arrive.
+      if (turnDiffs && execution?.files.size)
+        execution.turn.entries.push({
+          type: "diff",
+          message,
+          from: execution.opener,
+          files: [...execution.files].sort(),
+        })
+      execution = undefined
+
+      return
+    }
+
+    if (message.type !== "assistant") return
+    message.snapshot?.files?.forEach((file) => execution?.files.add(file))
+    const existing = current?.user ? current : undefined
+
+    if (existing?.user) {
+      existing.entries.push({ type: "assistant", message, run: openRun })
+      current = existing
+
+      return
+    }
+
+    if (current && !current.user && !current.shell) {
+      current.entries.push({ type: "assistant", message, run: openRun })
+
+      return
+    }
+
+    const turn: Turn = { id: message.id, entries: [{ type: "assistant", message, run: openRun }] }
+    turns.push(turn)
+    current = turn
+  })
+
+  function appendIdle(message: SessionMessageIdle) {
+    if (!isFailedIdle(message)) return
+    const last = current?.entries.at(-1)
+
+    if (
+      last?.type === "notice" &&
+      last.message.type === "compaction" &&
+      last.message.status === "failed" &&
+      !isInterruptedError(last.message.error)
+    )
+      return
+
+    const lastStep = current?.entries.findLast((entry) => entry.type === "assistant" || entry.type === "idle")
+
+    if (lastStep?.type === "assistant" && lastStep.message.error && !isInterruptedError(lastStep.message.error)) return
+
+    if (current && !current.shell) {
+      current.entries.push({ type: "idle", message })
+
+      return
+    }
+
+    const turn: Turn = { id: message.id, entries: [{ type: "idle", message }] }
+    turns.push(turn)
+    current = turn
+  }
+
+  const activeMessageID =
+    turns.findLast((turn) => !pendingInputIDs?.has(turn.id) || turn.entries.some((entry) => entry.type === "idle"))
+      ?.id ?? turns.at(-1)?.id
+
+  return { turns, leading, openRun, activeMessageID }
+}
+
+function sameTurn(previous: Turn, next: Turn) {
+  return (
+    previous.user === next.user &&
+    previous.shell === next.shell &&
+    previous.entries.length === next.entries.length &&
+    previous.entries.every((entry, index) => {
+      const other = next.entries[index]
+
+      if (entry.type !== other.type || entry.message !== other.message) return false
+
+      if (entry.type === "assistant") return other.type === "assistant" && entry.run === other.run
+
+      if (entry.type === "diff")
+        return (
+          other.type === "diff" &&
+          entry.from === other.from &&
+          entry.files.length === other.files.length &&
+          entry.files.every((file, index) => file === other.files[index])
+        )
+
+      return true
+    })
+  )
+}
+
+function thinkingPlacement(detail: TimelineDetail | undefined, showReasoning: boolean): TurnThinkingPlacement {
+  return detail?.thinking.placement ?? (showReasoning ? "separate" : "hidden")
+}
+
+function projectTurn(
+  turn: Turn,
+  phase: TurnPhase,
+  openRun: number,
+  showReasoning: boolean,
+  shellToolDefaultOpen: boolean,
+  editToolDefaultOpen: boolean,
+  isRenderable: typeof renderable,
+  detail?: TimelineDetail,
+  factOf?: PlaceFactOf,
+) {
+  const placeOf = detail ? placer(detail, "current", factOf) : undefined
+
+  const shows = (content: Content, showReasoning: boolean, detail?: TimelineDetail) =>
+    isRenderable(content, showReasoning, detail, placeOf)
+
+  const commentary = new Set(
+    detail && detail.commentary.placement !== "separate"
+      ? turnCommentary(
+          turn.entries.filter((entry) => entry.type === "assistant"),
+          openRun,
+          viewTurnPhase(phase).settled,
+          (content) => shows(content, showReasoning, detail),
+        )
+      : [],
+  )
+
+  const visible = (content: Content, showReasoning: boolean, detail?: TimelineDetail) =>
+    !(placeOf && commentary.has(content) && placeOf(content, true).placement === "hidden") &&
+    shows(content, showReasoning, detail)
+
+  const visibleNotice = (message: Notice) => !detail || placeNotice(message, detail, "current") !== "hidden"
+
+  const showShell = turn.shell && (!detail || detail.shell.placement !== "hidden" || shellFailed(turn.shell))
+
+  if (
+    detail &&
+    !turn.user &&
+    !showShell &&
+    !turn.entries.some((entry) =>
+      entry.type === "notice"
+        ? visibleNotice(entry.message)
+        : entry.type === "idle" ||
+          entry.type === "diff" ||
+          !!entry.message.error ||
+          !!entry.message.retry ||
+          entry.message.content.some((content) => visible(content, showReasoning, detail)),
+    )
+  )
+    return
+
+  if (turn.shell)
+    return [
+      ...(showShell ? [new TimelineRow.Shell({ userMessageID: turn.id, messageID: turn.shell.id })] : []),
+      ...turn.entries.flatMap((entry) =>
+        entry.type === "notice" && visibleNotice(entry.message)
+          ? [new TimelineRow.Notice({ userMessageID: turn.id, messageID: entry.message.id })]
+          : [],
+      ),
+    ]
+
+  return Timeline.constructMessageRows(
+    turn.user,
+    turn.id,
+    turn.entries,
+    0,
+    showReasoning,
+    phase,
+    shellToolDefaultOpen,
+    editToolDefaultOpen,
+    visible,
+    detail,
+    commentary,
+    placeOf,
+    factOf,
+  )
+}
+
+function separateNotices(messages: SessionMessageInfo[], detail?: TimelineDetail) {
+  return new Set(
+    detail
+      ? messages.flatMap((message) =>
+          message.type === "compaction" ||
+          message.type === "model-switched" ||
+          message.type === "location-switched" ||
+          (message.type === "synthetic" && placeNotice(message, detail, "current") === "separate")
+            ? [message.id]
+            : [],
+        )
+      : [],
+  )
+}
+
+function assembleTimelineRows(
+  topology: ReturnType<typeof collectTimelineTurns>,
+  projected: { id: string; rows: TimelineRow.TimelineRow[] | undefined }[],
+  status: SessionStatus,
+  pendingInputIDs: ReadonlySet<string> | undefined,
+  queuedCompactionIDs: readonly string[],
+  detail: TimelineDetail | undefined,
+  separate: ReadonlySet<string>,
+) {
+  const activeMessageID = topology.activeMessageID
+
+  const rows: TimelineRow.TimelineRow[] = topology.leading.flatMap((message) =>
+    !detail || placeNotice(message, detail, "current") !== "hidden"
+      ? [new TimelineRow.Notice({ userMessageID: topology.turns[0]?.id ?? message.id, messageID: message.id })]
+      : [],
+  )
+
+  let first = true
+
+  for (const turn of projected) {
+    if (!turn.rows) continue
+
+    if (!first) rows.push(new TimelineRow.TurnGap({ userMessageID: turn.id }))
+    first = false
+
+    for (const row of turn.rows) rows.push(row)
+  }
+
+  // Like the TUI, a queued compaction waits after the active turn and ahead of every undelivered input:
+  // steers, which own turns, and synthetic notices, which ride at the end of the active one.
+  const pendingAt = rows.findIndex(
+    (row) =>
+      pendingInputIDs?.has(row.userMessageID) ||
+      (Predicate.isTagged(row, "Notice") && pendingInputIDs?.has(row.messageID)),
+  )
+
+  rows.splice(
+    pendingAt < 0 ? rows.length : pendingAt,
+    0,
+    // Live status ends the work the model has seen, so it stays above everything still waiting for delivery.
+    ...(status.type !== "idle" && activeMessageID && (pendingAt >= 0 || queuedCompactionIDs.length > 0)
+      ? [new TimelineRow.Activity({ userMessageID: activeMessageID })]
+      : []),
+    ...queuedCompactionIDs.map(
+      (inboxID) => new TimelineRow.CompactionQueued({ userMessageID: activeMessageID ?? inboxID, inboxID }),
+    ),
+  )
+
+  return detail ? groupMessages(rows, detail, separate) : rows
+}
+
 export namespace Timeline {
   export function constructSessionMessageRows(
     messages: SessionMessageInfo[],
@@ -282,252 +640,42 @@ export namespace Timeline {
     turnDiffs = false,
     factOf?: PlaceFactOf,
   ) {
-    const placeOf = detail ? placer(detail, "current", factOf) : undefined
+    const topology = collectTimelineTurns(messages, pendingInputIDs, turnDiffs)
+    const placement = thinkingPlacement(detail, showReasoning)
+    const turnPhaseByID = new Map<string, TurnPhase>()
 
-    const shows = (content: Content, showReasoning: boolean, detail?: TimelineDetail) =>
-      isRenderable(content, showReasoning, detail, placeOf)
+    const projected = topology.turns.map((turn) => {
+      const phase = turnPhase(turn.entries, turn.id === topology.activeMessageID, status, placement)
+      turnPhaseByID.set(turn.id, phase)
 
-    type Turn = {
-      id: string
-      time: { created: number }
-      user?: SessionMessageUser
-      shell?: SessionMessageShell
-      entries: Entry[]
-    }
-
-    const turns: Turn[] = []
-    const turnByUserID = new Map<string, Turn>()
-    const leading: Notice[] = []
-    let current: Turn | undefined
-    let openRun = 0
-    // Everything since the last idle marker is one turn, including prompts steered in meanwhile.
-    let execution: { opener: string; turn: Turn; files: Set<string> } | undefined
-
-    messages.forEach((message) => {
-      if (isNotice(message)) {
-        if (current) current.entries.push({ type: "notice", message })
-
-        if (!current) leading.push(message)
-
-        return
-      }
-
-      if (message.type === "shell") {
-        const turn: Turn = { id: message.id, time: message.time, shell: message, entries: [] }
-        turns.push(turn)
-        current = turn
-
-        return
-      }
-
-      if (message.type === "user") {
-        if (turnByUserID.has(message.id)) return
-        const turn: Turn = { id: message.id, time: message.time, user: message, entries: [] }
-        turns.push(turn)
-        turnByUserID.set(message.id, turn)
-        current = turn
-
-        // Undelivered input has not joined the turn yet.
-        if (!pendingInputIDs?.has(message.id))
-          execution = { opener: execution?.opener ?? message.id, turn, files: execution?.files ?? new Set() }
-
-        return
-      }
-
-      if (message.type === "idle") {
-        appendIdle(message)
-        openRun++
-
-        // The summary follows the turn's last prompt, after any failure the marker reports.
-        // Sorted like the diff route's git order, so the list keeps its order when the diffs arrive.
-        if (turnDiffs && execution?.files.size)
-          execution.turn.entries.push({
-            type: "diff",
-            message,
-            from: execution.opener,
-            files: [...execution.files].sort(),
-          })
-        execution = undefined
-
-        return
-      }
-
-      if (message.type !== "assistant") return
-      message.snapshot?.files?.forEach((file) => execution?.files.add(file))
-      const existing = current?.user ? current : undefined
-
-      if (existing?.user) {
-        existing.entries.push({ type: "assistant", message, run: openRun })
-        current = existing
-
-        return
-      }
-
-      if (current && !current.user && !current.shell) {
-        current.entries.push({ type: "assistant", message, run: openRun })
-
-        return
-      }
-
-      const turn: Turn = { id: message.id, time: message.time, entries: [{ type: "assistant", message, run: openRun }] }
-      turns.push(turn)
-      current = turn
-    })
-
-    function appendIdle(message: SessionMessageIdle) {
-      if (!isFailedIdle(message)) return
-      const last = current?.entries.at(-1)
-
-      if (
-        last?.type === "notice" &&
-        last.message.type === "compaction" &&
-        last.message.status === "failed" &&
-        !isInterruptedError(last.message.error)
-      )
-        return
-
-      const lastStep = current?.entries.findLast((entry) => entry.type === "assistant" || entry.type === "idle")
-
-      if (lastStep?.type === "assistant" && lastStep.message.error && !isInterruptedError(lastStep.message.error))
-        return
-
-      if (current && !current.shell) {
-        current.entries.push({ type: "idle", message })
-
-        return
-      }
-
-      const turn: Turn = { id: message.id, time: message.time, entries: [{ type: "idle", message }] }
-      turns.push(turn)
-      current = turn
-    }
-
-    const activeMessageID =
-      turns.findLast((turn) => !pendingInputIDs?.has(turn.id) || turn.entries.some((entry) => entry.type === "idle"))
-        ?.id ?? turns.at(-1)?.id
-
-    const placement = detail ? detail.thinking.placement : showReasoning ? "separate" : "hidden"
-
-    const turnPhaseByID = new Map(
-      turns.map((turn) => [turn.id, turnPhase(turn.entries, turn.id === activeMessageID, status, placement)] as const),
-    )
-
-    const phaseOf = (turn: Turn) => turnPhaseByID.get(turn.id) ?? IDLE_TURN_PHASE
-
-    const commentary = new Set(
-      detail && detail.commentary.placement !== "separate"
-        ? turns.flatMap((turn) =>
-            turnCommentary(
-              turn.entries.filter((entry) => entry.type === "assistant"),
-              openRun,
-              viewTurnPhase(phaseOf(turn)).settled,
-              (content) => shows(content, showReasoning, detail),
-            ),
-          )
-        : [],
-    )
-
-    const visible = (content: Content, showReasoning: boolean, detail?: TimelineDetail) =>
-      !(placeOf && commentary.has(content) && placeOf(content, true).placement === "hidden") &&
-      shows(content, showReasoning, detail)
-
-    const visibleNotice = (message: Notice) => !detail || placeNotice(message, detail, "current") !== "hidden"
-
-    const visibleTurns = detail
-      ? turns.filter((turn) => {
-          if (turn.user) return true
-
-          if (turn.shell && (detail.shell.placement !== "hidden" || shellFailed(turn.shell))) return true
-
-          return turn.entries.some((entry) =>
-            entry.type === "notice"
-              ? visibleNotice(entry.message)
-              : entry.type === "idle" ||
-                entry.type === "diff" ||
-                !!entry.message.error ||
-                !!entry.message.retry ||
-                entry.message.content.some((content) => visible(content, showReasoning, detail)),
-          )
-        })
-      : turns
-
-    const rows: TimelineRow.TimelineRow[] = [
-      ...leading.flatMap((message) =>
-        visibleNotice(message)
-          ? [new TimelineRow.Notice({ userMessageID: turns[0]?.id ?? message.id, messageID: message.id })]
-          : [],
-      ),
-      ...visibleTurns.flatMap((turn, index) => {
-        if (turn.shell)
-          return [
-            ...(index > 0 ? [new TimelineRow.TurnGap({ userMessageID: turn.id })] : []),
-            ...(!detail || detail.shell.placement !== "hidden" || shellFailed(turn.shell)
-              ? [new TimelineRow.Shell({ userMessageID: turn.id, messageID: turn.shell.id })]
-              : []),
-            ...turn.entries.flatMap((entry) =>
-              entry.type === "notice" && visibleNotice(entry.message)
-                ? [new TimelineRow.Notice({ userMessageID: turn.id, messageID: entry.message.id })]
-                : [],
-            ),
-          ]
-
-        return constructMessageRows(
-          turn.user,
-          turn.id,
-          turn.entries,
-          index,
+      return {
+        id: turn.id,
+        rows: projectTurn(
+          turn,
+          phase,
+          topology.openRun,
           showReasoning,
-          phaseOf(turn),
           shellToolDefaultOpen,
           editToolDefaultOpen,
-          visible,
+          isRenderable,
           detail,
-          commentary,
-          placeOf,
           factOf,
-        )
-      }),
-    ]
-
-    // Like the TUI, a queued compaction waits after the active turn and ahead of every undelivered input:
-    // steers, which own turns, and synthetic notices, which ride at the end of the active one.
-    const pendingAt = rows.findIndex(
-      (row) =>
-        pendingInputIDs?.has(row.userMessageID) ||
-        (Predicate.isTagged(row, "Notice") && pendingInputIDs?.has(row.messageID)),
-    )
-
-    rows.splice(
-      pendingAt < 0 ? rows.length : pendingAt,
-      0,
-      // Live status ends the work the model has seen, so it stays above everything still waiting for delivery.
-      ...(status.type !== "idle" && activeMessageID && (pendingAt >= 0 || queuedCompactionIDs.length > 0)
-        ? [new TimelineRow.Activity({ userMessageID: activeMessageID })]
-        : []),
-      ...queuedCompactionIDs.map(
-        (inboxID) => new TimelineRow.CompactionQueued({ userMessageID: activeMessageID ?? inboxID, inboxID }),
-      ),
-    )
+        ),
+      }
+    })
 
     return {
-      activeMessageID,
+      activeMessageID: topology.activeMessageID,
       turnPhaseByID,
-      rows: detail
-        ? groupMessages(
-            rows,
-            detail,
-            new Set(
-              messages.flatMap((message) =>
-                message.type === "compaction" ||
-                message.type === "model-switched" ||
-                message.type === "location-switched" ||
-                (message.type === "synthetic" && placeNotice(message, detail, "current") === "separate")
-                  ? [message.id]
-                  : [],
-              ),
-            ),
-          )
-        : rows,
+      rows: assembleTimelineRows(
+        topology,
+        projected,
+        status,
+        pendingInputIDs,
+        queuedCompactionIDs,
+        detail,
+        separateNotices(messages, detail),
+      ),
     }
   }
 
@@ -1231,22 +1379,20 @@ export function placeFacts(
       message.type === "assistant" ? message.content.filter((content): content is Tool => content.type === "tool") : [],
     ),
     (tool) => {
-      const [fact, setFact] = createSignal(
-        untrack(() => placeFactOf(tool, tool.id, scriptDiffs())),
-        { equals: samePlaceFact },
-      )
+      const current = createMemo(() => placeFactOf(tool, tool.id, scriptDiffs()))
+      const [fact, setFact] = createSignal(untrack(current), { equals: samePlaceFact })
 
-      createComputed(() => setFact(placeFactOf(tool, tool.id, scriptDiffs())))
+      createComputed(() => setFact(current()))
 
-      // The signal only says when the fact changes, one computation after the write that changed it, so the value
-      // comes from the part itself.
-      return [tool, () => (fact(), untrack(() => placeFactOf(tool, tool.id, scriptDiffs())))] as const
+      // Subscribe to the signal's semantic changes and read the up-to-date memo even during the same batch.
+      return [tool, () => (fact(), untrack(current))] as const
     },
   )
 
   const byTool = createMemo(() => new Map<Tool, Accessor<PlaceFact>>(parts()))
 
-  return (tool) => byTool().get(tool)?.() ?? placeFactOf(tool, tool.id, scriptDiffs())
+  // A turn already tracks its own parts. Adding a part elsewhere must not invalidate its existing lookups.
+  return (tool) => untrack(byTool).get(tool)?.() ?? placeFactOf(tool, tool.id, scriptDiffs())
 }
 
 const placeFactKeys = [
