@@ -274,10 +274,11 @@ export function createBrowserPage(
      * Adopts a page the document opened; a background one leaves the current tab selected. `refused` shows this tab
      * why an address could not open, for a link the new tab was opened for and hands back (`opened`).
      */
-    popup: (options: Electron.BrowserWindowConstructorOptions, background: boolean, activity: TabActivity, refused: (url: string) => void) => WebContents
+    popup: (options: Electron.BrowserWindowConstructorOptions, background: boolean, activity: TabActivity, refused: (url: string) => void, url: string) => WebContents
     activity: TabActivity
     userInput: () => void
     initialize?: boolean
+    pendingURL?: string
     restore?: Browser.Tab
     popupOptions?: Electron.BrowserWindowConstructorOptions
     /**
@@ -494,7 +495,9 @@ export function createBrowserPage(
     options.zoomed?.()
   }
 
-  let documentState = createDocumentState(options.restore)
+  const initialTarget = options.pendingURL && options.pendingURL !== "about:blank" ? options.pendingURL : undefined
+  let initialNavigation = initialTarget && options.initialize !== false ? new AbortController() : undefined
+  let documentState = createDocumentState(options.restore, initialTarget ? { url: initialTarget, queued: !!initialNavigation } : undefined)
   const closed = () => isDocumentClosed(documentState)
 
   const withFrames = captureCoordinator(
@@ -868,6 +871,7 @@ export function createBrowserPage(
 
   contents.on("did-start-loading", () => dispatch({ type: "loading.started" }))
   contents.on("did-stop-loading", () => {
+    if (contents.isLoading()) return
     dispatch({ type: "loading.stopped", title: pageTitle() })
     detail()
 
@@ -887,6 +891,9 @@ export function createBrowserPage(
       isMainFrame: event.isMainFrame,
       isSameDocument: event.isSameDocument,
     })
+  })
+  contents.on("did-redirect-navigation", (event) => {
+    if (event.isMainFrame) dispatch({ type: "navigation.redirected", url: displayURL(event.url) })
   })
   // The status line's reason phrase is the site's own text: only the number is kept.
   contents.on("did-navigate", (_event, url, status) =>
@@ -1057,7 +1064,7 @@ export function createBrowserPage(
           partition: options.partition,
         },
       },
-      createWindow: (popupOptions) => options.popup(popupOptions, opening.background, childActivity(activity), refused),
+      createWindow: (popupOptions) => options.popup(popupOptions, opening.background, childActivity(activity), refused, displayURL(url)),
     }
   })
 
@@ -1298,7 +1305,7 @@ export function createBrowserPage(
   })
 
   const navigation = navigationTurn(options.waitForFilters, url => {
-    dispatch({ type: "navigation.started", url, isMainFrame: true, isSameDocument: false })
+    dispatch({ type: "navigation.started", url: displayURL(url), isMainFrame: true, isSameDocument: false })
     dispatch({ type: "loading.started" })
   }, () => { if (!closed()) dispatch({ type: "loading.stopped", title: pageTitle() }) }, address => {
     dispatch({ type: "navigation.held-stopped", address })
@@ -1387,12 +1394,13 @@ export function createBrowserPage(
     return begin(signal)(actual, () => ignoreCache ? contents.reloadIgnoringCache() : contents.reload())
   }
 
-  const ready = navigationDeadline(Promise.all([
+  // The page owns initialization. A command waiting for it can time out while the same renderer is still starting.
+  const ready = Promise.all([
     files.ready,
     ...(initial === undefined
       ? []
       : [
-          load(initial).then(async () => {
+          (initial === "about:blank" ? contents.loadURL(initial) : load(initial)).then(async () => {
             // Stop before the first load leaves no renderer to finish CDP setup. Start only the inert document;
             // its native events are not a navigation of the saved tab.
             if (documentState.status !== "restoring" || !documentState.retry || contents.getURL() || closed()) return
@@ -1413,14 +1421,16 @@ export function createBrowserPage(
     cdp.send("Page.addScriptToEvaluateOnNewDocument", { source: RESTORE_PROMPT, runImmediately: true }),
     cdp.send("DOM.enable"),
     attachFrames(),
-  ])).then(() => undefined).finally(() => opening?.[Symbol.dispose]())
+  ]).then(() => undefined).finally(() => opening?.[Symbol.dispose]())
+
+  const waitReady = () => navigationDeadline(ready)
 
   // A page that never became ready stopped too, and says what failed.
   void ready.catch((cause: unknown) => end(setupFailure(cause)))
 
   constructing.move()
 
-  return {
+  const page = {
     view,
     contents,
     nativeID: contents.id,
@@ -1438,6 +1448,23 @@ export function createBrowserPage(
     /** Refuses passkeys in the browser process from now on, for a tab the agent drives or a tab that can script one. */
     restrictPasskeys,
     ready,
+    waitReady,
+    async open(url: string, signal: AbortSignal, origin: "agent" | "user") {
+      const attempt = initialNavigation
+      const lifetime = attempt ? AbortSignal.any([signal, attempt.signal, pageLifetime.signal]) : AbortSignal.any([signal, pageLifetime.signal])
+
+      try {
+        await ready
+        abortError(lifetime)
+        await page.execute({ action: { type: "navigate", tabID: options.id, url }, files: [] }, lifetime, origin, true)
+      } catch (cause) {
+        if (!attempt?.signal.aborted) throw cause
+      } finally {
+        initialNavigation = undefined
+
+        if (documentState.status !== "closed" && documentState.requested) dispatch({ type: "navigation.open-cancelled" })
+      }
+    },
     /** Keeps the page's process memory from `app.getAppMetrics()`, which lists a process only while it runs. */
     sampleMemory: (metrics: readonly Electron.ProcessMetric[]) => {
       if (!closed() && !contents.isDestroyed()) journal.sample(processMemory(metrics, contents.getOSProcessId()))
@@ -1448,7 +1475,7 @@ export function createBrowserPage(
     embed: embed.id,
     async inspect(enabled: boolean) {
       if (closed()) return
-      await ready
+      await waitReady()
       await dispatchPicker({ type: "inspect.set", enabled })
     },
     async highlight(ref?: Browser.Ref) {
@@ -1501,14 +1528,34 @@ export function createBrowserPage(
     /** The user's answer to what the tab waits for; only the window calls it. */
     answer: prompts.answer,
     /** Whether the user's close may go ahead, or the page asked "Leave site?". */
-    leave: prompts.leave,
+    leave: () => {
+      // An address queued behind the inert document has never had a site to unload.
+      if (initialNavigation && documentState.status !== "closed" && documentState.requested) {
+        initialNavigation.abort()
+
+        return Promise.resolve(true)
+      }
+
+      return prompts.leave()
+    },
     /**
      * Runs one command, the agent's or the user's. The agent's never opens, reads or acts on an extension page, which
      * would run with that extension's privileges; every agent operation reaches the page through here.
      */
-    async execute(command: Browser.Command, signal: AbortSignal, origin: "agent" | "user"): Promise<Browser.Result> {
+    async execute(command: Browser.Command, signal: AbortSignal, origin: "agent" | "user", opening = false): Promise<Browser.Result> {
       using active = new DisposableStack()
       active.defer(journal.operation(command.action.type, origin))
+
+      if (!opening && !command.inspect && !command.target && initialNavigation && ["stop", "navigate", "back", "forward"].includes(command.action.type)) {
+        initialNavigation.abort()
+
+        if (documentState.status !== "closed" && documentState.requested) {
+          dispatch({ type: "navigation.open-cancelled" })
+
+          // The inert document still needs to start so the tab can accept another address.
+          if (command.action.type === "stop") return { value: state(), files: [] }
+        }
+      }
 
       const hidden = !view.getVisible() && win.isVisible() && !win.isMinimized() && !(process.platform === "darwin" && electron.app.isHidden())
       const shouldPaint = () => needsWakeFrame(command.action.type, documentState.status === "loaded" && !documentState.busy && !documentState.pending, !!selectOpenDialog(dialogGate))
@@ -1526,7 +1573,8 @@ export function createBrowserPage(
       } : undefined)) : undefined
 
       const saved = navigation.interrupt(command.action.type, documentState.status === "restoring" ? documentState.url : undefined, origin)
-      await Promise.all([ready, hold?.painted])
+      const prepared = Promise.all([ready, hold?.painted])
+      await navigationDeadline(prepared)
       const open = origin === "user" && leavable.includes(command.action.type) ? selectOpenDialog(dialogGate) : undefined
 
       // The user leaving the page dismisses its dialog, as a browser's address bar does.
@@ -1619,6 +1667,8 @@ export function createBrowserPage(
       await files.dispose()
     },
   }
+
+  return page
 
   async function perform(command: Browser.Command, signal: AbortSignal, origin: "agent" | "user", saved?: string) {
     if (origin === "user") return attempt(command, signal, origin, saved)

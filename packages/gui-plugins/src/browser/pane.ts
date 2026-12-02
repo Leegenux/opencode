@@ -9,6 +9,7 @@ import { HttpClient, HttpClientRequest } from "effect/http"
 import type { BuiltinMainStorage } from "@opencode/plugin/gui/builtin"
 import type { Embeds, Log, Persisted, ServerEndpoints, Windows } from "@opencode/plugin/gui/main"
 import { createBrowserPage, type BrowserPage, type Shared } from "./chromium"
+import { navigationDeadline, NavigationDeadlineError } from "./navigation-deadline"
 import { browserFailure, CodedError, keepsOpenedTab, missingArtifact, PageEndedError, pageReports } from "./errors"
 import { createBrowserNetwork, createDirectNetwork, type BrowserNetwork } from "./network"
 import { activityOwner, agentDriven, agentTabShow, agentRefusal, childActivity, createdActivity, destinationOrigin, normalizeURL, recordPageInput, recordTabFocus, refusal, restoreRefusal, type TabActivity } from "./policy"
@@ -523,7 +524,7 @@ export function createBrowserPane(input: {
       const focused = selectBinding(machine.state, binding)?.focusedTabID
       const tab = (focused && page(binding, focused)) || create(binding)
       const id = tab.state().id
-      await tab.ready
+      await tab.waitReady()
 
       if (page(binding, id) !== tab) throw new Error("browser.pane.unavailable")
       dispatchBinding(binding, { type: "tab.focused", tabID: id })
@@ -871,6 +872,7 @@ export function createBrowserPane(input: {
     options: {
       readonly restore?: Browser.Tab
       readonly initialize?: boolean
+      readonly pendingURL?: string
       readonly popupOptions?: Electron.BrowserWindowConstructorOptions
       readonly activity?: TabActivity
       /** The tab whose page opened this one, which joins its pop-up group. */
@@ -924,6 +926,7 @@ export function createBrowserPane(input: {
       partition: handle.partition,
       network: handle.network,
       initialize: options.initialize,
+      pendingURL: options.pendingURL,
       restore: options.restore,
       popupOptions: options.popupOptions,
       opened: options.refused && {
@@ -1007,10 +1010,10 @@ export function createBrowserPane(input: {
       hidden: () => {
         if (handle.shared) input.profile.extensionTabs.hidden(page.contents.id)
       },
-      popup: (popupOptions, background, activity, refused) => {
+      popup: (popupOptions, background, activity, refused, pendingURL) => {
         const agent = activityOwner(activity) === "agent"
         // The person's tab stands beside this one. The agent's goes to the end, as its own tabs do.
-        const popup = create(binding, { initialize: false, popupOptions, activity, opener: id, refused, beside: agent ? undefined : { tabID: id, front: !background } })
+        const popup = create(binding, { initialize: false, pendingURL, popupOptions, activity, opener: id, refused, beside: agent ? undefined : { tabID: id, front: !background } })
 
         if (agent) {
           announce(binding, popup.state().id, "none", !background)
@@ -1241,7 +1244,7 @@ export function createBrowserPane(input: {
 
       if (refused) throw new Error(refused)
 
-      if (action.url !== undefined) normalizeURL(action.url, pagePolicy(binding))
+      const url = action.url === undefined ? undefined : normalizeURL(action.url, pagePolicy(binding))
 
       if (action.url?.startsWith("artifact:")) {
         const available = await handles.get(binding)?.artifacts?.().exists(action.url)
@@ -1268,6 +1271,7 @@ export function createBrowserPane(input: {
 
       // A tab a page's own link or menu opened stands next to that page's tab; any other goes to the end.
       const opened = create(binding, {
+        pendingURL: url,
         activity: createdActivity(origin, from?.activity),
         beside: from?.beside === undefined ? undefined : { tabID: from.beside, front: action.focus !== false },
       })
@@ -1284,21 +1288,35 @@ export function createBrowserPane(input: {
 
       if (origin === "user" && action.focus !== false) present(tabID)
 
-      try {
-        await opened.ready
+      let returnedLoading = false
 
-        // A new page already loads about:blank, so only another address needs a navigation.
-        const unfinished = action.url === undefined ? undefined : await firstLoad(opened, tabID, action.url)
-        refresh(binding, tabID, opened)
+      // Begin once. The caller can leave at its deadline while this page finishes startup and issues its load.
+      const work = (url === undefined || url === "about:blank" ? opened.ready : opened.open(url, signal, origin))
+        .catch((error: Error) => {
+          // A delayed click that became a download or returned no document still leaves no page to show.
+          if (returnedLoading && error instanceof CodedError && error.code === "navigation_failed") rollback(tabID, opened)
+          throw error
+        })
+        .finally(() => openingFiles.delete(opened))
 
-        if (origin === "agent") present(tabID, shown.reveal, action.focus !== false)
-        opening.move()
-        stillLoading(unfinished, tabID)
+      await navigationDeadline(work, input.navigationDeadlineMs).catch((error: Error) => {
+        if (error instanceof NavigationDeadlineError) {
+          returnedLoading = true
 
-        return { value: opened.state(), files: [] }
-      } finally {
-        openingFiles.delete(opened)
-      }
+          return
+        }
+
+        if (!keepsOpenedTab(error, origin)) throw error
+      })
+
+      if (page(binding, tabID) !== opened) throw new Error("Browser tab is unavailable. Call browser.tabs.list({}) to check its current state.")
+      refresh(binding, tabID, opened)
+
+      if (origin === "agent") present(tabID, shown.reveal, action.focus !== false)
+
+      opening.move()
+
+      return { value: opened.state(), files: [] }
     }
 
     const slot = selectTabSlot(machine.state, binding, action.tabID)
@@ -1310,7 +1328,7 @@ export function createBrowserPane(input: {
 
     if (action.type === "tabs.focus") {
       const restricted = origin === "agent" ? acquire(action.tabID) : undefined
-      await restricted?.ready
+      await restricted?.waitReady()
       const activities = handles.get(binding)?.activity
       const activity = activities?.get(action.tabID) ?? { agentRuns: 0 }
 

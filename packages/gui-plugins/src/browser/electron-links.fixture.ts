@@ -261,7 +261,7 @@ void electron.app.whenReady().then(async () => {
           told.unnamed?.includes(tab.id) ? "new-tab label," : "page's title,",
           tab.title.replace(`127.0.0.1:${port}`, "") || "untitled",
           tab.loading ? "loading" : "loaded",
-          tab.url.replace(origin, ""),
+          (tab.pendingURL ?? tab.url).replace(origin, ""),
           ...(told.placed?.tabID === tab.id ? [told.placed.after === tabID ? "after the pressed tab" : "after another tab"] : []),
         ].join(" ")
 
@@ -284,13 +284,14 @@ void electron.app.whenReady().then(async () => {
 
   // A page as the pane makes it (`create` in pane.ts). One a link or script opened adopts Chromium's new contents, says
   // its own notices, and can close itself or hand an address back to the tab that opened it.
-  const make = (activity: TabActivity, popup?: { readonly options: Electron.BrowserWindowConstructorOptions; readonly tab: Opened; readonly refused: (url: string) => void }): Page => {
+  const make = (activity: TabActivity, popup?: { readonly options: Electron.BrowserWindowConstructorOptions; readonly tab: Opened; readonly refused: (url: string) => void; readonly url: string }): Page => {
     const created = createBrowserPage(win, {
       id: Browser.TabID.make(`tab_${String(++made.count).padStart(8, "0")}-1111-1111-1111-111111111111`),
       toolbar: false,
       partition,
       network: null,
       popupOptions: popup?.options,
+      pendingURL: popup?.url,
       initialize: popup ? false : undefined,
       opened: popup && {
         close: () => {
@@ -310,9 +311,9 @@ void electron.app.whenReady().then(async () => {
       },
       refused: (notice) => (popup ? popup.tab.notices : notices).push(notice),
       fail: () => undefined,
-      popup: (options, background, child, refused) => {
+      popup: (options, background, child, refused, url) => {
         const tab: Opened = { background, owner: activityOwner(child), closed: false, notices: [], reports: [] }
-        const page = make(child, { options, tab, refused })
+        const page = make(child, { options, tab, refused, url })
         opened.push(tab)
         tabs.set(tab, page)
         listed.set(page.state().id, tab)
@@ -503,11 +504,14 @@ void electron.app.whenReady().then(async () => {
   const slow = await press(10, "middle")
   const reports = opened[0]?.reports
   const middle = await press(0, "middle")
+  const middleStart = opened.at(-1)?.reports[0]
   const modified = await press(0, "left", [modifier])
+  const modifiedStart = opened.at(-1)?.reports[0]
   const modifiedShift = await press(0, "left", [modifier, "shift"])
   const middleShift = await press(0, "middle", ["shift"])
   const shift = await press(0, "left", ["shift"])
   const blank = await press(1, "left")
+  const blankStart = opened.at(-1)?.reports[0]
   const blankMiddle = await press(1, "middle")
   const mail = await press(2, "left")
   const mailMiddle = await press(2, "middle")
@@ -540,7 +544,7 @@ void electron.app.whenReady().then(async () => {
       for (const delay of [50]) afterwards.push(await pressThenWait(row, kind, delay))
 
   process.stdout.write(
-    `${JSON.stringify({ platform: process.platform, slow, reports, middle, modified, modifiedShift, middleShift, shift, blank, blankMiddle, mail, mailMiddle, nothing, opener, openerMiddle, key, download, blankDownload, mailRedirect, refusedRedirect, thenDownload: thenDownloaded, agent, agentDownload, reclaimed, synthetic: synthesized, timer, afterPress: afterwards })}\n`,
+    `${JSON.stringify({ platform: process.platform, slow, reports, starts: { middle: middleStart, modified: modifiedStart, blank: blankStart }, middle, modified, modifiedShift, middleShift, shift, blank, blankMiddle, mail, mailMiddle, nothing, opener, openerMiddle, key, download, blankDownload, mailRedirect, refusedRedirect, thenDownload: thenDownloaded, agent, agentDownload, reclaimed, synthetic: synthesized, timer, afterPress: afterwards })}\n`,
   )
   await page.dispose()
   server.closeAllConnections()

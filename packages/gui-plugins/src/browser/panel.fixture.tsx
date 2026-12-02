@@ -503,6 +503,7 @@ export function browserPaneFixture(input: PaneHost | LabHost) {
               ? {
                   ...item,
                   url: store.url ?? item.url,
+                  ...(store.loading && store.pendingURL && { pendingURL: store.pendingURL }),
                   canGoBack: back.length > 0,
                   canGoForward: forward.length > 0,
                   loading: store.loading,
@@ -582,7 +583,7 @@ export function browserPaneFixture(input: PaneHost | LabHost) {
 
         if (command.type === "reload") setStore({ loading: false, generation: store.generation + 1 })
 
-        if (command.type === "stop") setStore("loading", false)
+        if (command.type === "stop") setStore({ loading: false, pendingURL: undefined })
         report()
       },
       // The desktop confirms each picker change, as the page does once inspect mode is armed.
@@ -922,6 +923,14 @@ export function browserPaneFixture(input: PaneHost | LabHost) {
               Failed page
             </button>
             <button onClick={() => setStore("delayNavigation", true)}>Delay navigation</button>
+            <button
+              onClick={() => {
+                setStore({ url: "about:blank", pendingURL: "https://destination.example/", loading: true })
+                report()
+              }}
+            >
+              Report pending link
+            </button>
             <button
               onClick={() => {
                 setStore({ error: "browser.address.web", pendingURL: undefined })

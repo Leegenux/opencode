@@ -26,6 +26,8 @@ type Document = {
    * cancelled loads start a navigation that never commits, so the document stays.
    */
   readonly pending: string | undefined
+  /** The address accepted by tabs.open, while its page initializes before issuing the navigation. */
+  readonly requested?: string
   /** Between Chromium's did-start-loading and did-stop-loading, subframes included. */
   readonly busy: boolean
 }
@@ -46,6 +48,8 @@ export type DocumentState =
 
 export type DocumentEvent =
   | { readonly type: "navigation.held-stopped"; readonly address?: string }
+  | { readonly type: "navigation.open-cancelled" }
+  | { readonly type: "navigation.redirected"; readonly url: string }
   | { readonly type: "loading.started" }
   | { readonly type: "loading.stopped"; readonly title: string }
   | {
@@ -101,14 +105,15 @@ const PUBLISH: DocumentEffect = { type: "publish" }
 
 const DETAIL: DocumentEffect = { type: "detail" }
 
-export function createDocumentState(restore?: { url: string; title: string; generation: number }): DocumentState {
+export function createDocumentState(restore?: { url: string; title: string; generation: number }, opening?: { url: string; queued: boolean }): DocumentState {
   const document = {
     url: "about:blank",
     title: "",
     origin: "",
     icon: undefined,
     iconAttempt: 0,
-    pending: undefined,
+    pending: opening?.queued ? undefined : opening?.url,
+    requested: opening?.queued ? opening.url : undefined,
     busy: false,
   }
 
@@ -128,6 +133,8 @@ export function transitionDocument(state: DocumentState, event: DocumentEvent): 
   if (state.status === "closed") return unchanged(state)
 
   switch (event.type) {
+    case "navigation.open-cancelled":
+      return settle(state, { ...state, requested: undefined }, [PUBLISH])
     case "navigation.held-stopped":
       return settle(state, { ...state, retry: state.status === "loaded" ? undefined : event.address, busy: false, pending: undefined }, [PUBLISH])
     case "disposed":
@@ -139,7 +146,9 @@ export function transitionDocument(state: DocumentState, event: DocumentEvent): 
     case "navigation.started":
       if (!event.isMainFrame || event.isSameDocument) return unchanged(state)
 
-      return settle(state, { ...state, retry: undefined, pending: event.url }, [CLEAR, PUBLISH])
+      return settle(state, { ...state, retry: undefined, pending: event.url, requested: event.url === "about:blank" ? state.requested : undefined }, [CLEAR, PUBLISH])
+    case "navigation.redirected":
+      return state.pending ? settle(state, { ...state, pending: event.url }, [PUBLISH]) : unchanged(state)
     case "navigation.committed":
       return committed(state, event)
     case "navigation.failed":
@@ -184,13 +193,13 @@ export function documentGeneration(state: DocumentState) {
 
 /** Whether a main-frame navigation started that has not committed, failed, or stopped. */
 export function isNavigationPending(state: DocumentState) {
-  return state.status !== "closed" && state.pending !== undefined
+  return state.status !== "closed" && (state.requested !== undefined || state.pending !== undefined)
 }
 
 /** A requested redraw can answer only for its original document and route, not a pending or replaced document. */
 export function frameStillCurrent(before: DocumentState, after: DocumentState) {
-  return before.status !== "closed" && before.status !== "restoring" && before.status === after.status && before.pending === undefined &&
-    after.pending === undefined && before.generation === after.generation && before.url === after.url
+  return before.status !== "closed" && before.status !== "restoring" && before.status === after.status && !isNavigationPending(before) &&
+    !isNavigationPending(after) && before.generation === after.generation && before.url === after.url
 }
 
 /** Whether the native surface holds a document worth exposing over the themed background. */
@@ -209,11 +218,13 @@ export function documentIcon(state: DocumentState) {
 
 /** A blank document's load is not shown as loading; a navigation away from it is. */
 export function isDocumentLoading(state: DocumentState) {
-  if (state.status === "closed" || !state.busy) return false
+  if (state.status === "closed") return false
+
+  if (state.requested !== undefined) return true
 
   if (state.pending !== undefined) return state.pending !== "about:blank"
 
-  return state.status === "loaded"
+  return state.status === "loaded" && state.busy
 }
 
 export function documentTab(
@@ -224,10 +235,12 @@ export function documentTab(
   if (state.status === "closed") return { ...history, url: "", title: "", loading: false, generation: 0 }
 
   const loading = isDocumentLoading(state)
+  const pendingURL = state.requested ?? state.pending
 
   const tab = {
     id: history.id,
     url: ((display && state.retry) || state.url).slice(0, 16_384),
+    ...(pendingURL && pendingURL !== "about:blank" && { pendingURL: pendingURL.slice(0, 16_384) }),
     title: state.title.slice(0, 2_048),
     loading,
     canGoBack: history.canGoBack,
@@ -255,6 +268,7 @@ function committed(state: Open, event: Extract<DocumentEvent, { type: "navigatio
     icon: same ? state.icon : undefined,
     iconAttempt: same ? state.iconAttempt : state.iconAttempt + 1,
     pending: undefined,
+    requested: event.url === "about:blank" ? state.requested : undefined,
     busy: state.busy,
   }
 
@@ -273,6 +287,8 @@ function committed(state: Open, event: Extract<DocumentEvent, { type: "navigatio
 function failed(state: Open, event: Extract<DocumentEvent, { type: "navigation.failed" }>): DocumentTransition {
   // Cancelled navigations and failed subframes do not replace the current page.
   if (!event.isMainFrame || event.code === -3) return unchanged(state)
+
+  if (state.pending && state.pending !== event.url && state.pending !== event.preview) return unchanged(state)
 
   // A failure with a navigation in flight commits an error page in place of the document. One without, after the
   // document committed, fails that document, which keeps its generation.

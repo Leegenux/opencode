@@ -126,6 +126,8 @@ export interface Tab extends Schema.Schema.Type<typeof Tab> {}
 export const Tab = Schema.Struct({
   id: TabID,
   url: Schema.String.check(Schema.isMaxLength(16_384)),
+  // The destination shown while navigation is pending. The current document is still identified by `url`.
+  pendingURL: optional(Schema.String.check(Schema.isMaxLength(16_384))),
   title: short,
   loading: Schema.Boolean,
   loadError: optional(short),

@@ -36,7 +36,7 @@ const blocked = (url: string, owner: string): Outcome => ({ tabs: [], notices: [
 test(
   "the person's middle-click and modified clicks on a link open tabs as in Chrome, a tab left with nothing to show closes, and the agent's and a page's own stay blocked pop-ups, right after a press too",
   async () => {
-    const result: Record<string, Outcome> & { agent: Outcome & { refusal?: string }; platform: string; afterPress: object[]; reports: string[] } = JSON.parse(
+    const result: Record<string, Outcome> & { agent: Outcome & { refusal?: string }; platform: string; afterPress: object[]; reports: string[]; starts: Record<string, string> } = JSON.parse(
       await runElectronFixture({ fixture: path.join(import.meta.dir, "electron-links.fixture.ts") }),
     )
 
@@ -49,8 +49,7 @@ test(
     // names itself. Nothing but `loading` changes after that.
     expect(result.slow).toEqual(behind("/slow"))
     expect(result.reports).toEqual([
-      "new-tab label, untitled loaded about:blank after the pressed tab",
-      "new-tab label, untitled loading about:blank",
+      "new-tab label, untitled loading /slow after the pressed tab",
       "new-tab label, /slow loading /slow",
       "page's title, Slow loading /slow",
       "page's title, Slow loaded /slow",
@@ -65,6 +64,11 @@ test(
     // A `target="_blank"` link opens in front on a click, and behind on a middle-click.
     expect(result.blank).toEqual(front("/target?blank"))
     expect(result.blankMiddle).toEqual(behind("/target?blank"))
+    expect(result.starts).toEqual({
+      middle: expect.stringMatching(/^new-tab label, untitled loading \/target\?plain after /),
+      modified: expect.stringMatching(/^new-tab label, untitled loading \/target\?plain after /),
+      blank: expect.stringMatching(/^new-tab label, untitled loading \/target\?blank after /),
+    })
     // No tab shows a mail link: a middle-click gets the offer a click gets, never "Pop-up blocked".
     expect(result.mail.notices).toEqual([{ reason: "external", target: "mailto:someone@example.test", source: "page", action: "open" }])
     expect(result.mailMiddle).toEqual(result.mail)

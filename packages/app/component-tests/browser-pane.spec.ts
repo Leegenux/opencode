@@ -1149,6 +1149,22 @@ test("keeps Stop available and hides the empty state while a blank page loads", 
   await expect(root.getByTestId("native-Alpha")).toHaveAttribute("data-visible", "false")
 })
 
+test("shows a new tab's pending link in the address field until it stops or commits", async ({ page }) => {
+  const root = page.getByTestId("browser-pane-fixture")
+  const address = root.getByRole("combobox", { name: "Browser address", exact: true })
+  const report = root.getByRole("button", { name: "Report pending link", exact: true })
+  await report.click()
+  await expect(address).toHaveValue("https://destination.example/")
+  await expect(root.getByRole("button", { name: "Site information", exact: true })).toHaveCount(0)
+  await root.getByRole("button", { name: "Stop", exact: true }).click()
+  await expect(address).toHaveValue("")
+
+  await report.click()
+  await root.getByRole("button", { name: "Complete navigation", exact: true }).click()
+  await expect(address).toHaveValue("https://destination.example/")
+  await expect(root.getByRole("button", { name: "Stop", exact: true })).toHaveCount(0)
+})
+
 test("keeps the submitted URL visible until the browser reports navigation", async ({ page }) => {
   const root = page.getByTestId("browser-pane-fixture")
   await root.getByRole("button", { name: "Blank page", exact: true }).click()
