@@ -313,7 +313,6 @@ void electron.app.whenReady().then(async () => {
   const before = last().map((item) => item.url)
   // What the window has heard so far, which it registers again with at the end.
   const heard = last()
-  const back = heard.map((item) => item.canGoBack)
   const titles = heard.map((item) => item.title)
   const firstTab = heard[0]
   const network = firstTab && await api.agent({ type: "network.list", tabID: firstTab.id })
@@ -321,7 +320,7 @@ void electron.app.whenReady().then(async () => {
   const [still, failed] = await Promise.all([open(`${origin}/loading`), open(`${origin}/dropped`)])
   // Every report that follows the commands: the page that shows, and the one that says why it could not load.
   await until(() => last().length === 4 && !!tab("/loading") && !!tab("/dropped")?.loadError, 3_000)
-  const person = { commands: { first, second, still, failed }, before, back, titles, network, after: last().map(view) }
+  const person = { commands: { first, second, still, failed }, before, titles, network, after: last().map(view) }
 
   // A plugin: the handle it gets is its only way to close the tab again.
   const handed = async (address: string, stands: (item: Browser.Tab) => boolean) => {
