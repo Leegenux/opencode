@@ -130,6 +130,7 @@ test.describe("timeline timestamps", () => {
     }) => {
       const id = "ses_timeline_timestamps"
 
+      await page.setViewportSize({ width: 1600, height: 900 })
       await openSession(page, {
         name: "Timeline timestamps",
         sessions: [{ id, title: "Timeline timestamps" }],
@@ -179,6 +180,7 @@ test.describe("timeline timestamps", () => {
       const prompt = page.locator('[data-timeline-row="UserMessage"]').filter({ hasText: "Check the release timeline" })
       const answer = page.locator('[data-timeline-row="AssistantPart"]').filter({ hasText: "The release timeline is ready." })
       const answerText = answer.getByText("The release timeline is ready.", { exact: true })
+      const answerBody = answer.locator('[data-slot="session-turn-message-container"]')
       const shell = page.locator('[data-timeline-row="AssistantPart"]').filter({ hasText: "echo release" })
       const promptTime = prompt.locator('time[datetime="2026-05-06T15:59:57.000Z"]')
       const answerTime = answer.locator('time[datetime="2026-05-06T16:00:07.000Z"]')
@@ -188,6 +190,9 @@ test.describe("timeline timestamps", () => {
       const back = settings.getByRole("button", { name: fixture.back, exact: true })
 
       await expect(answer).toBeVisible()
+      const originalBody = await answerBody.boundingBox()
+
+      expect(originalBody).not.toBeNull()
 
       if (fixture.newTimeline) await expect(answer).toHaveAttribute("data-timeline", "next")
 
@@ -206,6 +211,39 @@ test.describe("timeline timestamps", () => {
       await expect(promptTime).toHaveText("2026/05/06 23:59:57")
       await expect(answerTime).toHaveText("2026/05/07 00:00:07")
       await expect(shellTime).toHaveText("2026/05/07 00:00:11")
+      await expect
+        .poll(async () => {
+          const body = await answerBody.boundingBox()
+
+          return { x: body?.x, width: body?.width }
+        })
+        .toEqual({ x: originalBody?.x, width: originalBody?.width })
+
+      // Empty inline boxes sit on the text baseline even when the two fonts have different sizes.
+      const alignment = await answerTime.evaluate((time) => {
+        const paragraph = time.parentElement?.querySelector('[data-component="markdown"] p')
+
+        if (!paragraph) throw new Error("Missing response paragraph")
+
+        const marker = (parent: Element) => {
+          const element = document.createElement("span")
+          element.style.cssText = "display:inline-block;inline-size:0;block-size:0"
+          parent.append(element)
+
+          return element
+        }
+
+        const stampBaseline = marker(time)
+        const textBaseline = marker(paragraph)
+        const aligned = stampBaseline.getBoundingClientRect().top === textBaseline.getBoundingClientRect().top
+        const outsideBody = time.getBoundingClientRect().right <= paragraph.getBoundingClientRect().left
+        stampBaseline.remove()
+        textBaseline.remove()
+
+        return { aligned, outsideBody }
+      })
+
+      expect(alignment).toEqual({ aligned: true, outsideBody: true })
 
       const viewport = page.viewportSize()
 
@@ -228,7 +266,7 @@ test.describe("timeline timestamps", () => {
             clock.y < date.y + date.height &&
             date.x + date.width <= clock.x &&
             !!text &&
-            clock.x + clock.width <= text.x &&
+            clock.y + clock.height <= text.y &&
             !!toolTime &&
             !!toolRow &&
             toolTime.y + toolTime.height <= toolRow.y + toolRow.height

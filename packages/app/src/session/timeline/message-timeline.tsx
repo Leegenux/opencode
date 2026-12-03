@@ -569,8 +569,6 @@ function MessageTimelineView(
   // floats in never closes and a pinned timeline does not shift when input waits.
   const activity = (live: () => boolean, inRow = false) => (
     <div
-      data-slot="session-timeline-status"
-      data-timestamps={settings.general.showTimelineTimestamps() ? "" : undefined}
       classList={{
         "min-w-0 w-full max-w-full": true,
         "md:max-w-session md:mx-auto": props.centered,

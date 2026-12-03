@@ -857,7 +857,7 @@ export function createSessionTimelineRowRenderer(input: {
     >
       <div
         data-component="session-turn"
-        data-timestamps={input.showTimestamps?.() ? "" : undefined}
+        data-timestamps={input.showTimestamps?.() ? (input.centered?.() ? "centered" : "") : undefined}
         class="min-w-0 w-full relative"
         style={{ height: "auto" }}
       >
