@@ -866,6 +866,7 @@ export function createBrowserPane(input: {
       readonly restore?: Browser.Tab
       readonly initialize?: boolean
       readonly pendingURL?: string
+      readonly directOpen?: boolean
       readonly popupOptions?: Electron.BrowserWindowConstructorOptions
       readonly activity?: TabActivity
       /** The tab whose page opened this one, which joins its pop-up group. */
@@ -920,6 +921,7 @@ export function createBrowserPane(input: {
       network: handle.network,
       initialize: options.initialize,
       pendingURL: options.pendingURL,
+      directOpen: options.directOpen,
       restore: options.restore,
       popupOptions: options.popupOptions,
       opened: options.refused && {
@@ -1263,9 +1265,12 @@ export function createBrowserPane(input: {
       }
 
       // A tab a page's own link or menu opened stands next to that page's tab; any other goes to the end.
+      const activity = createdActivity(origin, from?.activity)
+
       const opened = create(binding, {
         pendingURL: url,
-        activity: createdActivity(origin, from?.activity),
+        directOpen: origin === "user" && !agentDriven(activity) && url !== undefined && /^https?:\/\//i.test(url),
+        activity,
         beside: from?.beside === undefined ? undefined : { tabID: from.beside, front: action.focus !== false },
       })
 
