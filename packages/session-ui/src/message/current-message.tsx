@@ -1,4 +1,5 @@
 import type { SessionMessageAssistant, SessionMessageAssistantTool, SessionMessageUser } from "@opencode/client/promise"
+import { Badge } from "@opencode/ui/badge"
 import { Match, Switch, type ComponentProps } from "solid-js"
 import type { SessionUserActions, SessionUserAttachmentReference, SessionUserComment } from "../actions"
 import { AssistantReasoningContent, AssistantTextContent, CurrentUserMessageDisplay } from "./message-content"
@@ -24,6 +25,21 @@ export type { SessionUserActions, SessionUserAttachmentReference, SessionUserCom
 export { SessionShellMessage } from "../tools/tool-renderer"
 
 export { currentContentDefaultOpen } from "./current-tool-state"
+
+export function SessionGoalMessage(props: { objective: string }) {
+  return (
+    <div data-component="user-message" data-goal="">
+      <div data-slot="user-message-body">
+        <div data-slot="user-message-text" dir="auto">
+          <Badge data-slot="user-message-goal-badge" dir="ltr">
+            /goal
+          </Badge>
+          <bdi>{props.objective}</bdi>
+        </div>
+      </div>
+    </div>
+  )
+}
 
 export function SessionUserMessage(props: {
   sessionID: string

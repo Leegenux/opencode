@@ -1,3 +1,21 @@
+/* Resolve the gap against the message's line height before the smaller /goal badge inherits it. */
+@property --user-message-goal-badge-gap {
+  syntax: "<length>";
+  inherits: true;
+  initial-value: 0px;
+}
+
+[data-component="user-message"][data-goal] [data-slot="user-message-text"] {
+  --user-message-goal-badge-gap: calc((1lh - 16px) / 2);
+  padding-inline-start: calc(8px + var(--user-message-goal-badge-gap));
+
+  [data-slot="user-message-goal-badge"] {
+    margin-block-start: var(--user-message-goal-badge-gap);
+    margin-inline-end: 6px;
+    vertical-align: top;
+  }
+}
+
 [data-component="user-message"] {
   font-family: var(--font-family-sans);
   font-size: var(--font-size-base);

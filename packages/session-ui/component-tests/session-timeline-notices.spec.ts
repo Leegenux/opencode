@@ -1,5 +1,18 @@
 import { expect, test } from "../../lab/playwright/test"
 
+for (const activity of [false, true]) {
+  test(`renders a saved goal as a user message in the ${activity ? "new" : "current"} timeline`, async ({ mount }) => {
+    const timeline = await mount("timeline-playground--playground", { args: { activity } })
+    const objective = "Ship dark mode with docs and a changelog entry"
+    const bubble = timeline.locator('[data-component="user-message"]').filter({ hasText: objective })
+
+    await expect(bubble).toBeVisible()
+    await expect(bubble.getByText("/goal", { exact: true })).toBeVisible()
+    await expect(bubble.getByText(objective, { exact: true })).toBeVisible()
+    await expect(timeline.getByText(`Goal: ${objective}`, { exact: true })).toHaveCount(0)
+  })
+}
+
 // Moved from packages/app/e2e/regression/session-timeline-notices.spec.ts
 test("renders the moved location notice as a timeline divider", async ({ mount, page }) => {
   const directory = `/Users/usrnk1/Developer/opencode/${"nested-directory/".repeat(24)}session`

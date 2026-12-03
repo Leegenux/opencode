@@ -283,3 +283,8 @@ export function goal(
 ): message is Extract<SessionMessageInfo, { type: "synthetic" }> {
   return message?.type === "synthetic" && message.metadata?.source === "goal"
 }
+
+export function goalObjective(message: SessionMessageInfo | undefined) {
+  // Core stores the visible objective in the description and the kickoff instructions in the body.
+  return goal(message) ? message.description?.replace(/^Goal: /, "") || undefined : undefined
+}
