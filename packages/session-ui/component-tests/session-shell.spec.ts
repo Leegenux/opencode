@@ -1,5 +1,33 @@
 import { expect, test } from "../../lab/playwright/test"
 
+test("keeps the Chinese exit code on one line beside a long command", async ({ mount, page }) => {
+  await page.setViewportSize({ width: 390, height: 700 })
+
+  const root = await mount("timeline-playground--playground", {
+    args: { preset: "detailed" },
+    globals: { locale: "zh" },
+  })
+
+  const badge = root.getByText("退出代码 1", { exact: true })
+  const trigger = root.getByRole("button", { name: /Shell.*退出代码 1/ })
+
+  await expect(trigger).toHaveAttribute("aria-expanded", "true")
+  await trigger.click()
+  await expect(trigger).toHaveAttribute("aria-expanded", "false")
+  await expect(trigger.getByText(/^bun test src\/settings --test-name-pattern/)).toBeVisible()
+  await expect(badge).toBeVisible()
+  await expect
+    .poll(() =>
+      badge.evaluate((element) => {
+        const text = document.createRange()
+        text.selectNodeContents(element)
+
+        return text.getClientRects().length
+      }),
+    )
+    .toBe(1)
+})
+
 test("requests live output only when the shell is expanded", async ({ mount }) => {
   const root = await mount("current-session-terminal-work--live-user-command", { args: { expanded: false } })
   const shell = root.locator('[data-component="session-shell-message"]')

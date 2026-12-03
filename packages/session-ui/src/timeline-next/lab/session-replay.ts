@@ -391,7 +391,10 @@ const featureWork: Beat[] = [
   {
     kind: "tool",
     name: "shell",
-    input: { command: "bun test src/settings", description: "Run the settings tests" },
+    input: {
+      command: 'bun test src/settings --test-name-pattern "restores the stored appearance after a reload" --timeout 30000',
+      description: "Run the settings tests",
+    },
     output: 'settings.test.tsx:\n✗ toggles the scheme\n  Expected: "dark"\n  Received: "light"\n\n1 fail, 11 pass',
     metadata: { exit: 1 },
   },
