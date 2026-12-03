@@ -1143,6 +1143,8 @@ test("keeps live elements and selection when a stream completes and later change
   await expect(markdown.locator("[data-markdown-word]")).toHaveCount(3)
   await expect(paragraph).toHaveAttribute("data-retained", "true")
   await expect(markdown.locator("[data-markdown-enter]")).not.toHaveCount(0)
+  // A long live paragraph must release the entrance animation for each word once it is visible.
+  await expect.poll(() => paragraph.evaluate((element) => element.getAnimations({ subtree: true }).length)).toBe(0)
   await paragraph.evaluate((element) => {
     const range = document.createRange()
     range.selectNodeContents(element.querySelector("strong")!)
