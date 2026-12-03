@@ -77,7 +77,7 @@
   }
 
   :is([data-markdown-word], code)[data-markdown-enter] {
-    animation: markdown-word-enter 180ms ease-out both;
+    animation: markdown-word-enter 180ms ease-out;
   }
 
   /* Spacing for flow */
