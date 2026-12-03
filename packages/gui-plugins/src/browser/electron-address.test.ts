@@ -37,6 +37,8 @@ test(
       expect(result.notice).toBe("browser.address.workspace")
       expect(result.refused).toEqual({ outcome: "Only HTTP, HTTPS, about:blank, and file URLs inside the workspace are supported.", ...preview })
       expect(result.web).toEqual({ outcome: "done", url: `${result.origin}/web`, title: "Web", preview: false })
+
+      if (process.platform === "win32") expect(result.webThrottling).toEqual({ navigating: false, idle: true })
       // Typed while the gate holds web navigations, then Stop: nothing was requested and the bar shows the committed
       // document, not the address that never loaded.
       expect(result.stopped).toEqual({ outcome: "done", held: "done", ...preview, requests: 0 })

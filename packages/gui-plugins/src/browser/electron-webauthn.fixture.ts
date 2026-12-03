@@ -51,7 +51,8 @@ void electron.app.whenReady().then(async () => {
 
   // A tab as the pane makes one: the environment, if any, is turned on before the first document loads.
   const tab = async (name: string, input: { native: boolean; wrapper: boolean; enforce: boolean; path?: string }) => {
-    const view = new electron.WebContentsView({ webPreferences: { sandbox: true, contextIsolation: true, partition: `webauthn-${name}` } })
+    // Exercise the foreground page's API and timers while the test window stays hidden.
+    const view = new electron.WebContentsView({ webPreferences: { sandbox: true, contextIsolation: true, partition: `webauthn-${name}`, backgroundThrottling: false } })
     win.contentView.addChildView(view)
     const contents = view.webContents
     const cdp = createCdp(contents)
@@ -132,7 +133,7 @@ void electron.app.whenReady().then(async () => {
   agent.contents.setWindowOpenHandler(() => ({
     action: "allow",
     createWindow: (options) => {
-      const view = new electron.WebContentsView({ ...options })
+      const view = new electron.WebContentsView({ ...options, webPreferences: { ...options.webPreferences, backgroundThrottling: false } })
       win.contentView.addChildView(view)
       void guardWebAuthn(createCdp(view.webContents), { native: true, refused: () => undefined }).enforce()
 

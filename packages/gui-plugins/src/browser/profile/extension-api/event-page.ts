@@ -34,6 +34,8 @@ export async function manifestQuery(session: Session, scope: string, query: "wak
   const relay = new WebContentsView({
     webPreferences: {
       session,
+      // This offscreen document exists only for the pending query and is closed when it settles.
+      backgroundThrottling: false,
       sandbox: true,
       contextIsolation: true,
       nodeIntegration: false,
