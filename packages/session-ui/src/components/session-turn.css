@@ -1,5 +1,5 @@
 :is([data-component="session-turn"], [data-slot="session-timeline-status"])[data-timestamps] {
-  --session-timestamp-width: 84px;
+  --session-timestamp-width: 144px;
   padding-inline-start: calc(12px + var(--session-timestamp-width));
 }
 
@@ -13,8 +13,6 @@
   justify-content: flex-start;
 
   [data-slot="session-turn-timestamp"] {
-    display: grid;
-    justify-items: start;
     flex: 0 0 var(--session-timestamp-width);
     margin-inline-start: calc(-1 * var(--session-timestamp-width));
     padding-block-start: 4px;
