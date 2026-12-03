@@ -213,15 +213,22 @@ test.describe("timeline timestamps", () => {
       await page.setViewportSize({ width: 390, height: viewport.height })
       await expect
         .poll(async () => {
-          const time = await answerTime.boundingBox()
-          const text = await answerText.boundingBox()
-          const toolTime = await shellTime.boundingBox()
-          const toolRow = await shell.boundingBox()
+          const [date, clock, text, toolTime, toolRow] = await Promise.all([
+            answerTime.getByText("2026/05/07", { exact: true }).boundingBox(),
+            answerTime.getByText("00:00:07", { exact: true }).boundingBox(),
+            answerText.boundingBox(),
+            shellTime.boundingBox(),
+            shell.boundingBox(),
+          ])
 
           return (
-            !!time &&
+            !!date &&
+            !!clock &&
+            date.y < clock.y + clock.height &&
+            clock.y < date.y + date.height &&
+            date.x + date.width <= clock.x &&
             !!text &&
-            time.x + time.width <= text.x &&
+            clock.x + clock.width <= text.x &&
             !!toolTime &&
             !!toolRow &&
             toolTime.y + toolTime.height <= toolRow.y + toolRow.height
