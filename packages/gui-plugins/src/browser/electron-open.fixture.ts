@@ -39,6 +39,9 @@ function createPages(requests: string[]) {
 
     if (request.url === "/favicon.ico") return void response.writeHead(404).end()
     response.writeHead(200, { "content-type": "text/html" })
+
+    if (request.url === "/first" || request.url === "/second")
+      return void response.end(`${loaded}<script>document.title = typeof openCodeMediaGate === "function" && navigator.mediaDevices.getUserMedia.name === "getUserMedia" && String(navigator.mediaDevices.getUserMedia).includes("Permission denied") ? "Media gate ready" : "Media gate missing"</script>`)
     response.end(request.url?.startsWith("/loading") ? loading : loaded)
   })
 }
@@ -190,6 +193,8 @@ void electron.app.whenReady().then(async () => {
   const lifetime = new AbortController()
   const verifier = createHandlePath()
   const profileSession = electron.session.fromPartition("open-fixture")
+  const gated = Promise.withResolvers<void>()
+  let heldAddress: string | undefined
   let holdBlank: Promise<void> | undefined
   let heldPage: Electron.WebContents | undefined
 
@@ -240,6 +245,12 @@ void electron.app.whenReady().then(async () => {
     previews: createPreviews(profileSession, lifetime.signal, verifier),
     extensionIDs: () => [],
     extensionMenu: () => [],
+    waitForFilters: (url: string, signal: AbortSignal) => {
+      if (url !== heldAddress) return
+      signal.addEventListener("abort", () => gated.resolve(), { once: true })
+
+      return gated.promise
+    },
     extensionTabs: { register: () => () => undefined, activated: () => undefined, hidden: () => undefined },
     downloads: new Map(),
     permissions: new Map(),
@@ -302,11 +313,15 @@ void electron.app.whenReady().then(async () => {
   const before = last().map((item) => item.url)
   // What the window has heard so far, which it registers again with at the end.
   const heard = last()
+  const back = heard.map((item) => item.canGoBack)
+  const titles = heard.map((item) => item.title)
+  const firstTab = heard[0]
+  const network = firstTab && await api.agent({ type: "network.list", tabID: firstTab.id })
   // The still-loading page's command settles when the deadline passes; the page goes on loading.
   const [still, failed] = await Promise.all([open(`${origin}/loading`), open(`${origin}/dropped`)])
   // Every report that follows the commands: the page that shows, and the one that says why it could not load.
   await until(() => last().length === 4 && !!tab("/loading") && !!tab("/dropped")?.loadError, 3_000)
-  const person = { commands: { first, second, still, failed }, before, after: last().map(view) }
+  const person = { commands: { first, second, still, failed }, before, back, titles, network, after: last().map(view) }
 
   // A plugin: the handle it gets is its only way to close the tab again.
   const handed = async (address: string, stands: (item: Browser.Tab) => boolean) => {
@@ -418,6 +433,19 @@ void electron.app.whenReady().then(async () => {
   const replaced = await delayedOpen("/replaced-start", "replace")
   const failedSetup = await delayedOpen("/failed-start", "fail")
 
+  // A person's first navigation can be stopped at the profile gate before any document or network request exists.
+  heldAddress = `${origin}/person-gated`
+  const heldOpen = open(heldAddress)
+  await until(() => last().some((item) => item.pendingURL === heldAddress), 3_000)
+  const heldTab = last().find((item) => item.pendingURL === heldAddress)
+
+  if (!heldTab) throw new Error("The gated navigation did not report a tab")
+  await pane.command(win.id, "binding", { type: "stop", tabID: heldTab.id })
+  await heldOpen
+  await pane.command(win.id, "binding", { type: "navigate", tabID: heldTab.id, url: `${origin}/person-gated-replacement` })
+  await until(() => !!tab("/person-gated-replacement") && !tab("/person-gated-replacement")?.loading, 5_000)
+  const gatedOpen = { requests: requests.filter((url) => url === "/person-gated").length, final: tab("/person-gated-replacement")?.id === heldTab.id }
+
   // The window registers again with the inventory it last took in, as when its session moves or its server signs in
   // again, while the reports of the tabs opened since are still on their way to it.
   const held = last().map((item) => item.url)
@@ -440,6 +468,7 @@ void electron.app.whenReady().then(async () => {
       closed,
       replaced,
       failedSetup,
+      gatedOpen,
       logged,
     })}\n`,
   )

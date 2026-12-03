@@ -48,7 +48,7 @@ test(
         origin: string
         hungOrigin: string
         startup: { refused: number; listed: number }
-        person: { commands: Record<string, string>; before: string[]; after: View[] }
+        person: { commands: Record<string, string>; before: string[]; back: boolean[]; titles: string[]; network?: object; after: View[] }
         committed: boolean
         plugin: { loading: Handed; dropped: Handed; nothing: Handed }
         agent: { front: Asked; behind: Asked; preview: Asked; hung: Asked }
@@ -57,6 +57,7 @@ test(
         closed: Delayed
         replaced: Delayed
         failedSetup: Delayed
+        gatedOpen: { requests: number; final: boolean }
         registered: { held: string[]; again: string[] }
         logged: string[]
       } = JSON.parse(await runElectronFixture({ fixture: path.join(import.meta.dir, "electron-open.fixture.ts"), schemes, env: { ELECTRON_OPEN_ROOT: root } }))
@@ -72,6 +73,12 @@ test(
       // way or that failed. Every tab is still there, in the order it opened.
       expect(result.person.commands).toEqual({ first: "settled", second: "settled", still: "settled", failed: "settled" })
       expect(result.person.before).toEqual([`${origin}/first`, `${origin}/second`])
+      expect(result.person.back).toEqual([false, false])
+      expect(result.person.titles).toEqual(["Media gate ready", "Media gate ready"])
+      expect(result.person.network).toMatchObject({
+        type: "success",
+        result: { value: { requests: expect.arrayContaining([expect.objectContaining({ url: `${origin}/first`, resourceType: "document" })]) } },
+      })
       expect(result.committed).toBe(true)
       expect(result.person.after).toEqual([
         { url: `${origin}/first`, loading: false, failed: false },
@@ -128,6 +135,7 @@ test(
 
       expect(result.failedSetup).toMatchObject({ alive: true, destroyed: true, requests: 0 })
       expect(result.failedSetup.final).toMatchObject({ id: result.failedSetup.first.id, url: `${origin}/failed-start`, loading: false, loadError: "page_crashed" })
+      expect(result.gatedOpen).toEqual({ requests: 0, final: true })
       expect(result.failedSetup.final).not.toHaveProperty("pendingURL")
       // A registration is no close either. The window registers again with an inventory that has only its first two
       // tabs; the new binding lists every tab the pane held, in its order. It used to start from that inventory alone.

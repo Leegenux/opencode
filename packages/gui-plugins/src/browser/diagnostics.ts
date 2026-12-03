@@ -229,13 +229,12 @@ export function createDiagnostics(cdp: Cdp, displayURL: (url: string) => string,
       droppedRequests = 0
     },
     async enable(sessionID?: string) {
-      await cdp.send("Runtime.enable", {}, sessionID)
-      await cdp.send("Log.enable", {}, sessionID)
-      await cdp.send(
-        "Network.enable",
-        { maxTotalBufferSize: 5 * 1024 * 1024, maxResourceBufferSize: 1024 * 1024, maxPostDataSize: 20_000 },
-        sessionID,
-      )
+      // Queue network capture before the first navigation, without waiting for renderer-side domains to answer.
+      await Promise.all([
+        cdp.send("Network.enable", { maxTotalBufferSize: 5 * 1024 * 1024, maxResourceBufferSize: 1024 * 1024, maxPostDataSize: 20_000 }, sessionID),
+        cdp.send("Runtime.enable", {}, sessionID),
+        cdp.send("Log.enable", {}, sessionID),
+      ])
     },
     console(input: Extract<Browser.Action, { type: "console" }>) {
       const matching = messages.filter((entry) => levels.indexOf(entry.level) >= levels.indexOf(input.level ?? "info"))

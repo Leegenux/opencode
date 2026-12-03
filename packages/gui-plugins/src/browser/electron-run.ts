@@ -116,7 +116,8 @@ export async function runElectronFixture(input: {
 
     return await launch(0)
   } finally {
-    await rm(out, { recursive: true, force: true })
+    // On Windows a renderer can still be releasing profile files just after the main process exits.
+    await rm(out, { recursive: true, force: true, maxRetries: 10, retryDelay: 50 })
   }
 }
 

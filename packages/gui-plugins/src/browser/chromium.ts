@@ -279,6 +279,8 @@ export function createBrowserPage(
     userInput: () => void
     initialize?: boolean
     pendingURL?: string
+    /** A person's HTTP(S) address starts the first document after the pane has registered the view. */
+    directOpen?: boolean
     restore?: Browser.Tab
     popupOptions?: Electron.BrowserWindowConstructorOptions
     /**
@@ -344,7 +346,7 @@ export function createBrowserPage(
     },
   }
 
-  const initial = options.initialize === false ? undefined : normalizeURL(options.restore?.url || "about:blank", policy)
+  const initial = options.initialize === false || options.directOpen ? undefined : normalizeURL(options.restore?.url || "about:blank", policy)
   // Until this constructor hands back a BrowserPage there is no tab which could dispose these resources.
   using constructing = new DisposableStack()
 
@@ -1410,6 +1412,12 @@ export function createBrowserPage(
     return begin(signal)(actual, () => ignoreCache ? contents.reloadIgnoringCache() : contents.reload())
   }
 
+  const startBlank = async () => {
+    if (contents.getURL() || closed() || contents.isDestroyed()) return
+    startingBlank = true
+    await contents.loadURL("about:blank").finally(() => { startingBlank = false })
+  }
+
   // The page owns initialization. A command waiting for it can time out while the same renderer is still starting.
   const ready = Promise.all([
     files.ready,
@@ -1419,9 +1427,7 @@ export function createBrowserPage(
           (initial === "about:blank" ? contents.loadURL(initial) : load(initial)).then(async () => {
             // Stop before the first load leaves no renderer to finish CDP setup. Start only the inert document;
             // its native events are not a navigation of the saved tab.
-            if (documentState.status !== "restoring" || !documentState.retry || contents.getURL() || closed()) return
-            startingBlank = true
-            await contents.loadURL("about:blank").finally(() => { startingBlank = false })
+            if (documentState.status === "restoring" && documentState.retry) await startBlank()
           }).catch((error: Error) => {
             if (!options.restore) throw error
             // A dev server may have stopped while this page was unloaded. Keep its tab available to retry. The tab
@@ -1470,11 +1476,16 @@ export function createBrowserPage(
       const lifetime = attempt ? AbortSignal.any([signal, attempt.signal, pageLifetime.signal]) : AbortSignal.any([signal, pageLifetime.signal])
 
       try {
-        await ready
+        if (!options.directOpen) await ready
         abortError(lifetime)
         await page.execute({ action: { type: "navigate", tabID: options.id, url }, files: [] }, lifetime, origin, true)
+
+        if (options.directOpen && !lifetime.aborted) await ready
       } catch (cause) {
         if (!attempt?.signal.aborted) throw cause
+
+        // Stop or replace can cancel a gated first request before it creates a renderer for the queued CDP setup.
+        if (options.directOpen) await startBlank()
       } finally {
         initialNavigation = undefined
 
@@ -1591,8 +1602,11 @@ export function createBrowserPage(
       } : undefined)) : undefined
 
       const saved = navigation.interrupt(command.action.type, documentState.status === "restoring" ? documentState.url : undefined, origin)
-      const prepared = Promise.all([ready, hold?.painted])
-      await navigationDeadline(prepared)
+
+      // The setup commands have been queued before opening. A fresh view needs the first navigation to start the
+      // renderer they answer from, as with an adopted Chromium popup or a restored page.
+      if (!opening || !options.directOpen) await navigationDeadline(Promise.all([ready, hold?.painted]))
+
       const open = origin === "user" && leavable.includes(command.action.type) ? selectOpenDialog(dialogGate) : undefined
 
       // The user leaving the page dismisses its dialog, as a browser's address bar does.
