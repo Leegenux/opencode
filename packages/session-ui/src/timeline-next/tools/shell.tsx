@@ -63,7 +63,13 @@ export function ShellTool(props: ToolProps) {
                 {(command) => <ShellSubmessage text={command()} animate={animateCommand} />}
               </Show>
             </Show>
-            <Show when={outcome()}>{(value) => <Badge variant={value().tone}>{value().label}</Badge>}</Show>
+            <Show when={outcome()}>
+              {(value) => (
+                <Badge class="shrink-0 whitespace-nowrap" variant={value().tone}>
+                  {value().label}
+                </Badge>
+              )}
+            </Show>
             <RepeatBadge count={repeatCountOf(props.metadata)} />
           </div>
         </div>
