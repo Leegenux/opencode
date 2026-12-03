@@ -32,7 +32,8 @@ void electron.app.whenReady().then(async () => {
   await new Promise<void>((resolve) => server.listen(0, "127.0.0.1", resolve))
   const address = server.address()
   const win = new electron.BrowserWindow({ show: false })
-  const view = new electron.WebContentsView({ webPreferences: { sandbox: true, contextIsolation: true } })
+  // Workers in an interactive tab report back to a running page, even though the fixture has no visible window.
+  const view = new electron.WebContentsView({ webPreferences: { sandbox: true, contextIsolation: true, backgroundThrottling: false } })
   win.contentView.addChildView(view)
   const contents = view.webContents
   const cdp = createCdp(contents)
@@ -41,14 +42,12 @@ void electron.app.whenReady().then(async () => {
     if (targetInfo.type === "worker") void releaseWorker(cdp, sessionId)
   })
   await attachChildren(cdp)
+  const reported = Promise.withResolvers<string>()
+  contents.on("page-title-updated", (_event, title) => {
+    if (title.split(",").length === 2) reported.resolve(title)
+  })
   await contents.loadURL(`http://127.0.0.1:${address instanceof Object ? address.port : 0}/`)
-
-  const deadline = Date.now() + 10_000
-
-  while (contents.getTitle() !== "nested,worker" && Date.now() < deadline)
-    await new Promise((resolve) => setTimeout(resolve, 50))
-
-  console.log(JSON.stringify({ started: contents.getTitle() }))
+  console.log(JSON.stringify({ started: await reported.promise }))
   server.close()
   electron.app.exit(0)
 })

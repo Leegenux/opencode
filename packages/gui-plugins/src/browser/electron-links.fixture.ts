@@ -400,6 +400,8 @@ void electron.app.whenReady().then(async () => {
 
         if (!page || tab.closed) return { ...base, closed: true }
         const url = page.state().url.replace(origin, "")
+        // Read the opener after the background navigation has settled, then dispose this tab.
+        page.contents.setBackgroundThrottling(false)
         // A tab with no document has no window to ask.
         const opener: unknown = page.contents.getURL() ? await page.contents.executeJavaScript("window.opener === null ? 'none' : 'opener'") : undefined
         pages.delete(page.contents.id)

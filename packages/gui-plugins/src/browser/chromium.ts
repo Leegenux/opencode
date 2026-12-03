@@ -13,7 +13,7 @@ import { Schema } from "effect"
 import type { Embeds } from "@opencode/plugin/gui/main"
 import { captureCoordinator, captureScale, cropPixels, FULL_PAGE_DEADLINE_MS, jpegFits, pngFits, undrawable, undrawableMessage } from "./capture"
 import { createCdp, abortError, waitFor } from "./cdp"
-import { navigationDeadline, navigationProgressDeadline, type NavigationOutcome } from "./navigation-deadline"
+import { NavigationDeadlineError, navigationDeadline, navigationProgressDeadline, type NavigationOutcome } from "./navigation-deadline"
 import { attachChildren, releaseWorker } from "./child-targets"
 import { CodedError, missingArtifact, pageReports } from "./errors"
 import { createBrowserFiles } from "./files"
@@ -372,7 +372,18 @@ export function createBrowserPage(
   constructing.defer(() => { if (!contents.isDestroyed()) contents.close({ waitForBeforeUnload: false }) })
 
   const rendering = agentRendering(pageLifetime.signal, enabled => contents.setBackgroundThrottling(enabled))
-  const opening = agentDriven(options.activity) ? rendering.hold() : undefined
+
+  const opening = agentDriven(options.activity)
+    ? rendering.hold()
+    : process.platform === "win32"
+      ? rendering.interact()
+      : undefined
+
+  // Attach before CDP starts the first renderer. The pane can still be hidden until its document is ready.
+  if (process.platform === "win32") contents.on("frame-created", (_event, { frame }) => {
+    if (frame && !frame.parent) rendering.rendererChanged()
+  })
+
   constructing.defer(() => options.workspace?.dispose())
   constructing.defer(() => options.artifacts?.dispose())
   const preview = (url: string) => options.artifacts?.display(url) ?? options.workspace?.display(url)
@@ -883,7 +894,12 @@ export function createBrowserPage(
     // Input in the page it leaves is not input in the page that redirects.
     if (event.isMainFrame && !event.isSameDocument && !event.initiator) documentInput = false
 
-    if (event.isMainFrame && !event.isSameDocument) journal.navigationStarted()
+    if (event.isMainFrame && !event.isSameDocument) {
+      journal.navigationStarted()
+
+      if (process.platform === "win32") rendering.rendererChanged()
+    }
+
     navigation.nativeStart(event)
     dispatch({
       type: "navigation.started",
@@ -911,7 +927,7 @@ export function createBrowserPage(
     linkReport = undefined
     press = undefined
 
-    rendering.committed()
+    rendering.rendererChanged()
   })
   contents.on("did-fail-load", (_event, code, description, url, isMainFrame) => {
     // ERR_ABORTED is a load that was stopped, replaced or became a download, not one that failed.
@@ -1560,6 +1576,8 @@ export function createBrowserPage(
       const hidden = !view.getVisible() && win.isVisible() && !win.isMinimized() && !(process.platform === "darwin" && electron.app.isHidden())
       const shouldPaint = () => needsWakeFrame(command.action.type, documentState.status === "loaded" && !documentState.busy && !documentState.pending, !!selectOpenDialog(dialogGate))
 
+      if (process.platform === "win32" && origin === "user") active.use(rendering.interact())
+
       const hold = origin === "agent" ? active.use(rendering.hold(hidden && shouldPaint() ? async () => {
         await ready
 
@@ -1770,8 +1788,16 @@ export function createBrowserPage(
 
         try {
           outcome = await load(url, false, signal, origin === "user", options.navigationDeadlineMs)
+        } catch (error) {
+          if (error instanceof NavigationDeadlineError) outcome = "still_loading"
+          throw error
         } finally {
           signal.removeEventListener("abort", cancel)
+
+          // A short command deadline can expire before a hidden renderer finishes its first document.
+          // Give the outstanding navigation the same bounded grace as work between agent commands.
+          if (process.platform === "win32" && origin === "user" && outcome === "still_loading" && !pageLifetime.signal.aborted && contents.isLoading())
+            rendering.hold()[Symbol.dispose]()
         }
 
         // The load event comes just before Chromium says the tab stopped loading; report the tab after that. When the

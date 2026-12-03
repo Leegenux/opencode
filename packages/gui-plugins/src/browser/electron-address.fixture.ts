@@ -105,6 +105,10 @@ void electron.app.whenReady().then(async () => {
     system: createSystemMedia(),
   })
 
+  const loading = new Map<string, boolean>()
+  page.contents.on("did-start-navigation", (event) => {
+    if (event.isMainFrame) loading.set(event.url, page.contents.getBackgroundThrottling())
+  })
   await page.ready
 
   const command = (action: { type: "navigate"; url: string } | { type: "stop" }) =>
@@ -136,8 +140,9 @@ void electron.app.whenReady().then(async () => {
 
   await spinning()
   const stopped = { outcome: await command({ type: "stop" }), held: await held, ...shown(), requests: requests.length - before }
-  process.stdout.write(`${JSON.stringify({ inside, origin, file, notice, refused, web, stopped })}\n`)
+  const webThrottling = { navigating: loading.get(`${origin}/web`), idle: page.contents.getBackgroundThrottling() }
   await page.dispose()
   server.close()
-  electron.app.quit()
+  win.destroy()
+  process.stdout.write(`${JSON.stringify({ inside, origin, file, notice, refused, web, stopped, webThrottling })}\n`, () => electron.app.exit(0))
 })

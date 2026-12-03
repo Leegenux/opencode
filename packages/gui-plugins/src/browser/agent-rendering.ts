@@ -11,7 +11,8 @@ export function needsWakeFrame(method: Browser.Method, loaded: boolean, dialog: 
 const idleMs = 30_000
 
 export function agentRendering(signal: AbortSignal, throttle: (enabled: boolean) => void) {
-  let holds = 0
+  let commands = 0
+  let interactions = 0
   let awake = false
   // Whether a frame was waited for since the page woke. A command that needs no frame (`frames`, `console`, `dialog`)
   // wakes the page without one, and the next command that needs one must still wait for it.
@@ -20,14 +21,38 @@ export function agentRendering(signal: AbortSignal, throttle: (enabled: boolean)
   let idle: ReturnType<typeof setTimeout> | undefined
   signal.addEventListener("abort", () => clearTimeout(idle), { once: true })
 
-  return {
-    hold(onWake?: () => Promise<void>) {
-      signal.throwIfAborted()
-      clearTimeout(idle)
+  function wake() {
+    signal.throwIfAborted()
 
-      if (!awake) throttle(false)
-      awake = true
-      holds++
+    if (!awake) throttle(false)
+    awake = true
+  }
+
+  function rest() {
+    if (commands || interactions || idle !== undefined || signal.aborted) return
+    awake = false
+    painted = false
+    paint = undefined
+    throttle(true)
+  }
+
+  return {
+    interact() {
+      wake()
+      interactions++
+
+      return {
+        [Symbol.dispose]() {
+          interactions--
+          rest()
+        },
+      }
+    },
+    hold(onWake?: () => Promise<void>) {
+      wake()
+      commands++
+      clearTimeout(idle)
+      idle = undefined
 
       if (onWake && !painted && !paint) {
         const frame = onWake().catch(() => undefined)
@@ -43,18 +68,16 @@ export function agentRendering(signal: AbortSignal, throttle: (enabled: boolean)
       return {
         painted: onWake ? paint : undefined,
         [Symbol.dispose]() {
-          if (--holds || signal.aborted) return
+          if (--commands || signal.aborted) return
           idle = setTimeout(() => {
-            awake = false
-            painted = false
-            paint = undefined
-            throttle(true)
+            idle = undefined
+            rest()
           }, idleMs)
         },
       }
     },
-    // A cross-site commit can replace the renderer while a command or its grace period is active.
-    committed() {
+    // Initial frame creation and cross-site commits can install a renderer after the page woke.
+    rendererChanged() {
       if (awake && !signal.aborted) throttle(false)
     },
   }

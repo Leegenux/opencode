@@ -24,7 +24,7 @@ test("only the last command starts the idle clock; wake before the next command 
   jest.advanceTimersByTime(29_999)
   expect(throttles).toEqual([false])
   jest.advanceTimersByTime(1)
-  render.committed()
+  render.rendererChanged()
   expect(throttles).toEqual([false, true])
   render.hold()[Symbol.dispose]()
   expect(throttles).toEqual([false, true, false])
@@ -43,6 +43,30 @@ test("overlapping commands await the same first frame", async () => {
   await first.painted
   first[Symbol.dispose]()
   second[Symbol.dispose]()
+})
+
+test("a user navigation wakes its renderer through a frame change and releases it without shortening an agent's grace period", () => {
+  jest.useFakeTimers()
+  const throttles: boolean[] = []
+  const render = agentRendering(new AbortController().signal, value => throttles.push(value))
+  const initial = render.interact()
+  render.rendererChanged()
+  initial[Symbol.dispose]()
+  expect(throttles).toEqual([false, false, true])
+
+  const agent = render.hold()
+  agent[Symbol.dispose]()
+  const navigation = render.interact()
+  jest.advanceTimersByTime(30_000)
+  expect(throttles.at(-1)).toBe(false)
+  navigation[Symbol.dispose]()
+  expect(throttles.at(-1)).toBe(true)
+
+  render.hold()[Symbol.dispose]()
+  render.interact()[Symbol.dispose]()
+  expect(throttles.at(-1)).toBe(false)
+  jest.advanceTimersByTime(30_000)
+  expect(throttles.at(-1)).toBe(true)
 })
 
 test("a command that needs no frame wakes the page without one; the next one that needs a frame still waits", async () => {
