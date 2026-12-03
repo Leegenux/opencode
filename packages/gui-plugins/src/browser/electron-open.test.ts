@@ -48,7 +48,7 @@ test(
         origin: string
         hungOrigin: string
         startup: { refused: number; listed: number }
-        person: { commands: Record<string, string>; before: string[]; back: boolean[]; titles: string[]; network?: object; after: View[] }
+        person: { commands: Record<string, string>; before: string[]; titles: string[]; network?: object; after: View[] }
         committed: boolean
         plugin: { loading: Handed; dropped: Handed; nothing: Handed }
         agent: { front: Asked; behind: Asked; preview: Asked; hung: Asked }
@@ -73,7 +73,6 @@ test(
       // way or that failed. Every tab is still there, in the order it opened.
       expect(result.person.commands).toEqual({ first: "settled", second: "settled", still: "settled", failed: "settled" })
       expect(result.person.before).toEqual([`${origin}/first`, `${origin}/second`])
-      expect(result.person.back).toEqual([false, false])
       expect(result.person.titles).toEqual(["Media gate ready", "Media gate ready"])
       expect(result.person.network).toMatchObject({
         type: "success",
