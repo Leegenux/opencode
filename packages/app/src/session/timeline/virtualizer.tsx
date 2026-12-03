@@ -1254,6 +1254,7 @@ export function createTimelineVirtualizer(input: Input) {
               ref={rowLayer}
               class="absolute inset-y-0"
               style={{
+                container: "session-timeline / inline-size",
                 left: "calc((100% - var(--panel-hold-width, 100%)) / 2)",
                 width: "var(--panel-hold-width, 100%)",
               }}
