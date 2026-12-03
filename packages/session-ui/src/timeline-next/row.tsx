@@ -50,6 +50,7 @@ import type { TimelineDetail } from "../timeline/detail"
 import { goalObjective } from "../timeline/place"
 import { changesAfter, scriptOutputLayout } from "../timeline/script-output"
 import { TimelineRow, type PartRef } from "../timeline/timeline-row"
+import { createTimelineTimestamp } from "../timeline/timestamp"
 import { userMessageRuns, userRunSpring } from "../timeline/user-runs"
 import { IDLE_TURN_PHASE, sameRef, viewTurnPhase } from "../timeline/turn-phase-machine"
 import {
@@ -107,6 +108,7 @@ export function createNextTimelineRowRenderer(input: {
   actions?: SessionUserActions
   timelineDetail: Accessor<TimelineDetail>
   foldUserMessages?: Accessor<boolean>
+  showTimestamps?: Accessor<boolean>
   disclosure: {
     value: (key: string) => boolean | undefined
     set: (key: string, open: boolean) => void
@@ -122,6 +124,13 @@ export function createNextTimelineRowRenderer(input: {
 }) {
   const i18n = useI18n()
   const data = useData()
+
+  const Timestamp = createTimelineTimestamp({
+    enabled: input.showTimestamps,
+    messageByID: input.projection.messageByID,
+    resolveContent,
+  })
+
   const sourcesHost = useSources()
   const flattenCodeMode = () => input.flattenCodeMode?.() ?? false
   const flatExecuteBlock = () => data.flag("full_codemode") && !flattenCodeMode()
@@ -887,7 +896,15 @@ export function createNextTimelineRowRenderer(input: {
         "md:max-w-session md:mx-auto": input.centered?.(),
       }}
     >
-      <div data-component="session-turn" class="min-w-0 w-full relative" style={{ height: "auto" }}>
+      <div
+        data-component="session-turn"
+        data-timestamps={input.showTimestamps?.() ? "" : undefined}
+        class="min-w-0 w-full relative"
+        style={{ height: "auto" }}
+      >
+        <Show when={input.showTimestamps?.()}>
+          <Timestamp row={props.row} />
+        </Show>
         {props.children}
       </div>
     </div>

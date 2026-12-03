@@ -118,6 +118,104 @@ test("Ctrl+Shift+, pops settings into its own window, which has no button for it
   await expect(page.getByTestId("settings-screen")).toHaveCount(0)
 })
 
+test.describe("timeline timestamps", () => {
+  test.use({ timezoneId: "Asia/Shanghai" })
+
+  for (const newTimeline of [false, true]) {
+    test(`shows local times with seconds when enabled in the ${newTimeline ? "new" : "standard"} timeline`, async ({ page }) => {
+      const id = "ses_timeline_timestamps"
+
+      await openSession(page, {
+        name: "Timeline timestamps",
+        sessions: [{ id, title: "Timeline timestamps" }],
+        seed: {
+          settings: { general: { newTimeline, timelineDetail: { shell: { placement: "separate", details: "collapsed" } } } },
+        },
+        pageMessages: () => ({
+          items: [
+            {
+              id: "msg_timestamps_prompt",
+              type: "user",
+              text: "Check the release timeline",
+              time: { created: Date.UTC(2026, 4, 6, 1, 2, 3) },
+            },
+            {
+              id: "msg_timestamps_answer",
+              type: "assistant",
+              agent: "build",
+              model: { id: "model", providerID: "provider" },
+              content: [
+                {
+                  type: "tool",
+                  id: "call_timestamp_shell",
+                  name: "shell",
+                  state: {
+                    status: "completed",
+                    input: { command: "echo release" },
+                    content: [{ type: "text", text: "release" }],
+                    metadata: { exit: 0 },
+                  },
+                  time: { created: Date.UTC(2026, 4, 6, 1, 2, 11) },
+                },
+                { type: "text", text: "The release timeline is ready." },
+              ],
+              time: { created: Date.UTC(2026, 4, 6, 1, 2, 4), firstToken: Date.UTC(2026, 4, 6, 1, 2, 7) },
+            },
+          ],
+        }),
+      })
+
+      const prompt = page.locator('[data-timeline-row="UserMessage"]').filter({ hasText: "Check the release timeline" })
+      const answer = page.locator('[data-timeline-row="AssistantPart"]').filter({ hasText: "The release timeline is ready." })
+      const answerText = answer.getByText("The release timeline is ready.", { exact: true })
+      const shell = page.locator('[data-timeline-row="AssistantPart"]').filter({ hasText: "echo release" })
+      const promptTime = prompt.locator('time[datetime="2026-05-06T01:02:03.000Z"]')
+      const answerTime = answer.getByText("09:02:07", { exact: true })
+      const settings = page.getByTestId("settings-screen")
+      const toggle = settings.getByRole("switch", { name: "Show timeline timestamps" })
+      const back = settings.getByRole("button", { name: "Back to app", exact: true })
+
+      await expect(answer).toBeVisible()
+
+      if (newTimeline) await expect(answer).toHaveAttribute("data-timeline", "next")
+
+      await expect(promptTime).toBeHidden()
+      await page.keyboard.press("Control+,")
+      await expect(toggle).toBeVisible()
+      await expect(toggle).not.toBeChecked()
+      await toggle.locator("..").locator('[data-slot="switch-control"]').click()
+      await expect(toggle).toBeChecked()
+      await back.click()
+      await expect(promptTime).toHaveText("09:02:03")
+      await expect(answerTime).toBeVisible()
+      await expect(shell.getByText("09:02:11", { exact: true })).toBeVisible()
+
+      const viewport = page.viewportSize()
+
+      if (!viewport) throw new Error("Expected a configured viewport")
+      await page.setViewportSize({ width: 390, height: viewport.height })
+      await expect
+        .poll(async () => {
+          const time = await answerTime.boundingBox()
+          const text = await answerText.boundingBox()
+
+          return !!time && !!text && time.x + time.width <= text.x
+        })
+        .toBe(true)
+      await page.setViewportSize(viewport)
+
+      await page.reload()
+      await expect(promptTime).toHaveText("09:02:03")
+      await page.keyboard.press("Control+,")
+      await expect(toggle).toBeChecked()
+      await toggle.locator("..").locator('[data-slot="switch-control"]').click()
+      await expect(toggle).not.toBeChecked()
+      await back.click()
+      await expect(promptTime).toBeHidden()
+    })
+  }
+})
+
 test("a settings page survives refresh", async ({ page }) => {
   const { settings } = await open(page)
   const appearance = settings.getByRole("tab", { name: "Appearance", exact: true })
