@@ -163,6 +163,7 @@ function MessageTimelineView(
   const language = useLanguage()
   const command = useCommand()
   const pluginScoped = usePluginScoped()
+  const settings = useSettings()
   const server = useServer()
   const data = server.ctx.data
   const sdk = useWorkspaceLocation()
@@ -342,10 +343,9 @@ function MessageTimelineView(
         ],
   )
 
-  const settings = useSettings()
-
   const rowInput = {
     foldUserMessages: settings.general.foldUserMessages,
+    showTimestamps: settings.general.showTimelineTimestamps,
     sessionID: () => sessionID()!,
     status: sessionStatus,
     projection,
@@ -556,6 +556,8 @@ function MessageTimelineView(
   // floats in never closes and a pinned timeline does not shift when input waits.
   const activity = (live: () => boolean, inRow = false) => (
     <div
+      data-slot="session-timeline-status"
+      data-timestamps={settings.general.showTimelineTimestamps() ? "" : undefined}
       classList={{
         "min-w-0 w-full max-w-full": true,
         "md:max-w-session md:mx-auto": props.centered,

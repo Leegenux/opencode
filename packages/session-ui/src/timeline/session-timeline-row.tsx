@@ -63,6 +63,7 @@ import { SessionError } from "../components/session-error"
 import type { TimelineDetail } from "./detail"
 import { scriptFileFact, type FileFact } from "./facts"
 import { scriptOutputLayout } from "./script-output"
+import { createTimelineTimestamp } from "./timestamp"
 import { diffOpens, goalObjective, placeContent } from "./place"
 import { userMessageRuns, userRunSpring } from "./user-runs"
 import { attached } from "../components/message-file"
@@ -115,6 +116,7 @@ export function createSessionTimelineRowRenderer(input: {
   editToolDefaultOpen: Accessor<boolean>
   timelineDetail?: Accessor<TimelineDetail>
   foldUserMessages?: Accessor<boolean>
+  showTimestamps?: Accessor<boolean>
   disclosure: {
     value: (key: string) => boolean | undefined
     set: (key: string, open: boolean) => void
@@ -128,6 +130,13 @@ export function createSessionTimelineRowRenderer(input: {
 }) {
   const i18n = useI18n()
   const data = useData()
+
+  const Timestamp = createTimelineTimestamp({
+    enabled: input.showTimestamps,
+    messageByID: input.projection.messageByID,
+    resolveContent: Timeline.resolveContent,
+  })
+
   const sourcesHost = useSources()
   // Cached timelines retain file-change subgroup identities alongside their disclosure choices.
   const patchGroupKeys = input.disclosure.patchGroupKeys ?? new Map<string, string>()
@@ -820,7 +829,15 @@ export function createSessionTimelineRowRenderer(input: {
         "pt-6": Predicate.isTagged(props.row, "Error"),
       }}
     >
-      <div data-component="session-turn" class="min-w-0 w-full relative" style={{ height: "auto" }}>
+      <div
+        data-component="session-turn"
+        data-timestamps={input.showTimestamps?.() ? "" : undefined}
+        class="min-w-0 w-full relative"
+        style={{ height: "auto" }}
+      >
+        <Show when={input.showTimestamps?.()}>
+          <Timestamp row={props.row} />
+        </Show>
         {props.children}
       </div>
     </div>

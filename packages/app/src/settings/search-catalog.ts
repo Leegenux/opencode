@@ -127,6 +127,14 @@ export const clientSettings: Entry<SettingsRootTab>[] = [
   },
   {
     tab: "general",
+    label: "settings.timeline.row.timestamps.title",
+    description: "settings.timeline.row.timestamps.description",
+    target: "settings-timeline-timestamps",
+    section: "settings.timeline.title",
+    keywords: "clock time seconds",
+  },
+  {
+    tab: "general",
     label: "settings.timeline.row.foldUserMessages.title",
     description: "settings.timeline.row.foldUserMessages.description",
     target: "settings-fold-user-messages",

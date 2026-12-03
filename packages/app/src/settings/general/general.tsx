@@ -434,6 +434,20 @@ export const SettingsGeneral: Component = () => {
             <TimelineWidthSetting />
             <BackgroundActivitySetting />
             <SettingsRow
+              title={language.t("settings.timeline.row.timestamps.title")}
+              description={language.t("settings.timeline.row.timestamps.description")}
+            >
+              <div data-action="settings-timeline-timestamps">
+                <Switch
+                  checked={settings.general.showTimelineTimestamps()}
+                  onChange={settings.general.setShowTimelineTimestamps}
+                  hideLabel
+                >
+                  {language.t("settings.timeline.row.timestamps.title")}
+                </Switch>
+              </div>
+            </SettingsRow>
+            <SettingsRow
               title={language.t("settings.timeline.row.foldUserMessages.title")}
               description={language.t("settings.timeline.row.foldUserMessages.description")}
             >
