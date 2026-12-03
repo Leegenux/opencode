@@ -180,26 +180,6 @@
   }
 }
 
-/* A goal the user set reads as their message, opening with a /goal tag centered on the first line. The tag sits as far
-   from the bubble's leading edge as from its top: the top padding plus the space the 16px tag leaves in that line. The
-   gap is a registered length, so it resolves against the bubble's line and the smaller tag inherits that value. */
-@property --timeline-next-goal-tag-gap {
-  syntax: "<length>";
-  inherits: true;
-  initial-value: 0px;
-}
-
-[data-timeline="next"] [data-component="user-message"][data-goal] [data-slot="user-message-text"] {
-  --timeline-next-goal-tag-gap: calc((1lh - 16px) / 2);
-  padding-inline-start: calc(8px + var(--timeline-next-goal-tag-gap));
-
-  [data-slot="user-message-goal-badge"] {
-    margin-block-start: var(--timeline-next-goal-tag-gap);
-    margin-inline-end: 6px;
-    vertical-align: top;
-  }
-}
-
 /* Rows in an opened group read like the group's own label: the tool muted, what it worked on bright, counts muted, all at
    one weight. A tool shown on its own row, as the most detailed settings show each call, reads the same. */
 [data-timeline="next"]

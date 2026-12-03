@@ -35,6 +35,7 @@ import {
   SessionAssistantContent,
   SessionContextToolGroup,
   SessionFileToolGroup,
+  SessionGoalMessage,
   SessionReadToolGroup,
   SessionShellMessage,
   SessionUserMessage,
@@ -62,7 +63,7 @@ import { SessionError } from "../components/session-error"
 import type { TimelineDetail } from "./detail"
 import { scriptFileFact, type FileFact } from "./facts"
 import { scriptOutputLayout } from "./script-output"
-import { diffOpens, placeContent } from "./place"
+import { diffOpens, goalObjective, placeContent } from "./place"
 import { userMessageRuns, userRunSpring } from "./user-runs"
 import { attached } from "../components/message-file"
 import {
@@ -828,6 +829,7 @@ export function createSessionTimelineRowRenderer(input: {
   function Notice(props: { messageID: string; grouped?: boolean }) {
     const inset = () => (props.grouped ? "" : padding())
     const message = createMemo(() => input.projection.messageByID().get(props.messageID))
+    const goal = createMemo(() => goalObjective(message()))
 
     const compaction = createMemo(() => {
       const value = message()
@@ -892,7 +894,7 @@ export function createSessionTimelineRowRenderer(input: {
     const content = createMemo(() => {
       const value = message()
 
-      return value ? notice(value) : undefined
+      return value && !goal() ? notice(value) : undefined
     })
 
     const childID = createMemo(() => {
@@ -949,6 +951,13 @@ export function createSessionTimelineRowRenderer(input: {
 
     return (
       <>
+        <Show when={goal()}>
+          {(objective) => (
+            <div data-slot="session-turn-message-container" class={`w-full ${inset()}`}>
+              <SessionGoalMessage objective={objective()} />
+            </div>
+          )}
+        </Show>
         <Show when={compaction()}>
           {(message) => (
             <div data-slot="session-turn-message-container" class={`w-full ${inset()}`}>

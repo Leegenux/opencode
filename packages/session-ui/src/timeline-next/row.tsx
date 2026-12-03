@@ -31,7 +31,7 @@ import type { SessionUserActions, SessionUserAttachmentReference, SessionUserCom
 import { useData } from "../context"
 import { useSources } from "../context/sources"
 import { turnSources } from "../sources/sources"
-import { SessionReadToolGroup, SessionUserMessage } from "../message/current-message"
+import { SessionGoalMessage, SessionReadToolGroup, SessionUserMessage } from "../message/current-message"
 import {
   FileChangeRuns,
   fileRuns,
@@ -44,6 +44,7 @@ import {
 import { SessionRetry } from "../components/session-retry"
 import { SessionError } from "../components/session-error"
 import type { TimelineDetail } from "../timeline/detail"
+import { goalObjective } from "../timeline/place"
 import { changesAfter, scriptOutputLayout } from "../timeline/script-output"
 import { TimelineRow, type PartRef } from "../timeline/timeline-row"
 import { userMessageRuns, userRunSpring } from "../timeline/user-runs"
@@ -55,7 +56,6 @@ import {
   shouldSnapUserRun,
   transitionSteerArrival,
 } from "../timeline/steer-arrival-machine"
-import { Badge } from "@opencode/ui/badge"
 import { attached } from "../components/message-file"
 import { findSourceExecute } from "./codemode"
 import { CompactionMessage, CompactionQueued } from "./compaction"
@@ -66,7 +66,7 @@ import { trackNestedRails } from "./nested-rail"
 import { contentEntries, createNextTimelineProjection, resolveContent, workedDuration } from "./projection"
 import { scriptFileFact, type FileFact } from "../timeline/facts"
 import { diffOpens, placeContent } from "../timeline/place"
-import { goal as goalMessage, movedInPlace, thoughtOpens, toolRule } from "./rules"
+import { movedInPlace, thoughtOpens, toolRule } from "./rules"
 import { Separator } from "./separator"
 import { timelineGaps, type TimelineGap } from "./spacing"
 import { AssistantContent } from "./tools/assistant-content"
@@ -954,14 +954,7 @@ export function createNextTimelineRowRenderer(input: {
       }
     })
 
-    // The goal the user set shows as their own message. Core describes it as "Goal: <objective>".
-    const goal = createMemo(() => {
-      const value = message()
-
-      if (!goalMessage(value)) return
-
-      return value.description?.replace(/^Goal: /, "") || undefined
-    })
+    const goal = createMemo(() => goalObjective(message()))
 
     const content = createMemo(() => {
       const value = message()
@@ -1026,16 +1019,7 @@ export function createNextTimelineRowRenderer(input: {
         <Show when={goal()}>
           {(objective) => (
             <div data-slot="session-turn-message-container" class={`w-full ${inset()}`}>
-              <div data-component="user-message" data-goal="">
-                <div data-slot="user-message-body">
-                  <div data-slot="user-message-text" dir="auto">
-                    <Badge data-slot="user-message-goal-badge" dir="ltr">
-                      /goal
-                    </Badge>
-                    <bdi>{objective()}</bdi>
-                  </div>
-                </div>
-              </div>
+              <SessionGoalMessage objective={objective()} />
             </div>
           )}
         </Show>
