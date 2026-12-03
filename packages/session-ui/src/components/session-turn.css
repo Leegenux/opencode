@@ -1,5 +1,6 @@
 :is([data-component="session-turn"], [data-slot="session-timeline-status"])[data-timestamps] {
-  padding-inline-start: 64px;
+  --session-timestamp-width: 84px;
+  padding-inline-start: calc(12px + var(--session-timestamp-width));
 }
 
 [data-component="session-turn"] {
@@ -12,9 +13,11 @@
   justify-content: flex-start;
 
   [data-slot="session-turn-timestamp"] {
-    position: absolute;
-    inset-inline-start: 12px;
-    inset-block-start: 4px;
+    display: grid;
+    justify-items: start;
+    flex: 0 0 var(--session-timestamp-width);
+    margin-inline-start: calc(-1 * var(--session-timestamp-width));
+    padding-block-start: 4px;
     color: var(--v2-text-text-muted);
     font-size: var(--font-size-small);
     font-variant-numeric: tabular-nums;

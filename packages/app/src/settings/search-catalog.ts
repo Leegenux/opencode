@@ -131,7 +131,7 @@ export const clientSettings: Entry<SettingsRootTab>[] = [
     description: "settings.timeline.row.timestamps.description",
     target: "settings-timeline-timestamps",
     section: "settings.timeline.title",
-    keywords: "clock time seconds",
+    keywords: "date clock time seconds",
   },
   {
     tab: "general",

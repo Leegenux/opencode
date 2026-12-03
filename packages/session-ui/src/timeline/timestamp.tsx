@@ -13,9 +13,15 @@ export function createTimelineTimestamp(input: {
 }) {
   const i18n = useI18n()
 
-  const clock = createMemo(() =>
-    input.enabled?.() ? new Intl.DateTimeFormat(i18n.locale(), { timeStyle: "medium", hourCycle: "h23" }) : undefined,
-  )
+  const format = createMemo(() => {
+    if (!input.enabled?.()) return
+    const locale = i18n.locale()
+
+    return {
+      date: new Intl.DateTimeFormat(locale, { year: "numeric", month: "2-digit", day: "2-digit" }),
+      time: new Intl.DateTimeFormat(locale, { timeStyle: "medium", hourCycle: "h23" }),
+    }
+  })
 
   return function TimelineTimestamp(props: { row: TimelineRow.TimelineRow }) {
     const target = createMemo(() => timestampTarget(props.row))
@@ -41,7 +47,8 @@ export function createTimelineTimestamp(input: {
       <Show when={date()}>
         {(date) => (
           <time data-slot="session-turn-timestamp" dateTime={date().toISOString()}>
-            <bdi dir="ltr">{clock()?.format(date())}</bdi>
+            <bdi>{format()?.date.format(date())}</bdi>{" "}
+            <bdi dir="ltr">{format()?.time.format(date())}</bdi>
           </time>
         )}
       </Show>
