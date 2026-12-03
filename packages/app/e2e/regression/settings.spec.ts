@@ -121,15 +121,26 @@ test("Ctrl+Shift+, pops settings into its own window, which has no button for it
 test.describe("timeline timestamps", () => {
   test.use({ timezoneId: "Asia/Shanghai" })
 
-  for (const newTimeline of [false, true]) {
-    test(`shows local times with seconds when enabled in the ${newTimeline ? "new" : "standard"} timeline`, async ({ page }) => {
+  for (const fixture of [
+    { newTimeline: false, locale: "zh", toggle: "显示时间线时间戳", back: "返回应用", search: "搜索" },
+    { newTimeline: true, locale: "zht", toggle: "顯示時間軸時間戳記", back: "返回應用程式", search: "搜尋" },
+  ]) {
+    test(`shows local dates and times in the ${fixture.newTimeline ? "new" : "standard"} timeline`, async ({
+      page,
+    }) => {
       const id = "ses_timeline_timestamps"
 
       await openSession(page, {
         name: "Timeline timestamps",
         sessions: [{ id, title: "Timeline timestamps" }],
         seed: {
-          settings: { general: { newTimeline, timelineDetail: { shell: { placement: "separate", details: "collapsed" } } } },
+          locale: fixture.locale,
+          settings: {
+            general: {
+              newTimeline: fixture.newTimeline,
+              timelineDetail: { shell: { placement: "separate", details: "collapsed" } },
+            },
+          },
         },
         pageMessages: () => ({
           items: [
@@ -137,7 +148,7 @@ test.describe("timeline timestamps", () => {
               id: "msg_timestamps_prompt",
               type: "user",
               text: "Check the release timeline",
-              time: { created: Date.UTC(2026, 4, 6, 1, 2, 3) },
+              time: { created: Date.UTC(2026, 4, 6, 15, 59, 57) },
             },
             {
               id: "msg_timestamps_answer",
@@ -145,6 +156,7 @@ test.describe("timeline timestamps", () => {
               agent: "build",
               model: { id: "model", providerID: "provider" },
               content: [
+                { type: "text", text: "The release timeline is ready." },
                 {
                   type: "tool",
                   id: "call_timestamp_shell",
@@ -155,11 +167,10 @@ test.describe("timeline timestamps", () => {
                     content: [{ type: "text", text: "release" }],
                     metadata: { exit: 0 },
                   },
-                  time: { created: Date.UTC(2026, 4, 6, 1, 2, 11) },
+                  time: { created: Date.UTC(2026, 4, 6, 16, 0, 11) },
                 },
-                { type: "text", text: "The release timeline is ready." },
               ],
-              time: { created: Date.UTC(2026, 4, 6, 1, 2, 4), firstToken: Date.UTC(2026, 4, 6, 1, 2, 7) },
+              time: { created: Date.UTC(2026, 4, 6, 16), firstToken: Date.UTC(2026, 4, 6, 16, 0, 7) },
             },
           ],
         }),
@@ -169,26 +180,32 @@ test.describe("timeline timestamps", () => {
       const answer = page.locator('[data-timeline-row="AssistantPart"]').filter({ hasText: "The release timeline is ready." })
       const answerText = answer.getByText("The release timeline is ready.", { exact: true })
       const shell = page.locator('[data-timeline-row="AssistantPart"]').filter({ hasText: "echo release" })
-      const promptTime = prompt.locator('time[datetime="2026-05-06T01:02:03.000Z"]')
-      const answerTime = answer.getByText("09:02:07", { exact: true })
+      const promptTime = prompt.locator('time[datetime="2026-05-06T15:59:57.000Z"]')
+      const answerTime = answer.locator('time[datetime="2026-05-06T16:00:07.000Z"]')
+      const shellTime = shell.locator('time[datetime="2026-05-06T16:00:11.000Z"]')
       const settings = page.getByTestId("settings-screen")
-      const toggle = settings.getByRole("switch", { name: "Show timeline timestamps" })
-      const back = settings.getByRole("button", { name: "Back to app", exact: true })
+      const toggle = settings.getByRole("switch", { name: fixture.toggle, exact: true })
+      const back = settings.getByRole("button", { name: fixture.back, exact: true })
 
       await expect(answer).toBeVisible()
 
-      if (newTimeline) await expect(answer).toHaveAttribute("data-timeline", "next")
+      if (fixture.newTimeline) await expect(answer).toHaveAttribute("data-timeline", "next")
 
       await expect(promptTime).toBeHidden()
       await page.keyboard.press("Control+,")
+      const search = settings.getByRole("combobox", { name: fixture.search, exact: true })
+
+      await search.fill(fixture.toggle)
+      await expect(settings.getByRole("option", { name: new RegExp(fixture.toggle) })).toBeVisible()
+      await search.clear()
       await expect(toggle).toBeVisible()
       await expect(toggle).not.toBeChecked()
       await toggle.locator("..").locator('[data-slot="switch-control"]').click()
       await expect(toggle).toBeChecked()
       await back.click()
-      await expect(promptTime).toHaveText("09:02:03")
-      await expect(answerTime).toBeVisible()
-      await expect(shell.getByText("09:02:11", { exact: true })).toBeVisible()
+      await expect(promptTime).toHaveText("2026/05/06 23:59:57")
+      await expect(answerTime).toHaveText("2026/05/07 00:00:07")
+      await expect(shellTime).toHaveText("2026/05/07 00:00:11")
 
       const viewport = page.viewportSize()
 
@@ -198,14 +215,23 @@ test.describe("timeline timestamps", () => {
         .poll(async () => {
           const time = await answerTime.boundingBox()
           const text = await answerText.boundingBox()
+          const toolTime = await shellTime.boundingBox()
+          const toolRow = await shell.boundingBox()
 
-          return !!time && !!text && time.x + time.width <= text.x
+          return (
+            !!time &&
+            !!text &&
+            time.x + time.width <= text.x &&
+            !!toolTime &&
+            !!toolRow &&
+            toolTime.y + toolTime.height <= toolRow.y + toolRow.height
+          )
         })
         .toBe(true)
       await page.setViewportSize(viewport)
 
       await page.reload()
-      await expect(promptTime).toHaveText("09:02:03")
+      await expect(promptTime).toHaveText("2026/05/06 23:59:57")
       await page.keyboard.press("Control+,")
       await expect(toggle).toBeChecked()
       await toggle.locator("..").locator('[data-slot="switch-control"]').click()

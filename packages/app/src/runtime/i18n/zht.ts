@@ -755,6 +755,8 @@ export const dict = {
   "settings.timeline.title": "時間軸",
   "settings.timeline.detail": "時間軸詳細資訊",
   "settings.timeline.description": "選擇時間軸上顯示的活動數量。訊息會保持可見狀態。",
+  "settings.timeline.row.timestamps.title": "顯示時間軸時間戳記",
+  "settings.timeline.row.timestamps.description": "在訊息和活動旁顯示本機日期與時間，精確到秒。",
   "settings.timeline.row.wrapCodeBlocks.title": "程式碼區塊自動換行",
   "settings.timeline.row.wrapCodeBlocks.description":
     "將程式碼區塊中的長行自動換行，無需水平捲動。滑鼠移至各區塊時仍可切換此設定",
