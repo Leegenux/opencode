@@ -1,7 +1,26 @@
+import os from "node:os"
 import { Effect, Layer } from "effect"
 import { makeGlobalNode } from "@opencode/util/effect/app-node"
+import { FSUtil } from "@opencode/util/fs-util"
 import { Credential } from "@opencode/core/credential"
 import { WellKnown } from "@opencode/core/wellknown"
+
+export const tempConfigFileSystem = FSUtil.node.replace(
+  FSUtil.node.mapLayer((layer) =>
+    Layer.effect(
+      FSUtil.Service,
+      Effect.gen(function* () {
+        const fs = yield* FSUtil.Service
+        // Test projects live under the temporary directory, which can itself live inside the real home directory.
+        const root = yield* fs.resolve(os.tmpdir())
+        return FSUtil.Service.of({
+          ...fs,
+          up: (options) => fs.up({ ...options, stop: options.stop ?? root }),
+        })
+      }),
+    ).pipe(Layer.provide(layer)),
+  ),
+)
 
 export const emptyCredentialNode = makeGlobalNode({
   service: Credential.Service,

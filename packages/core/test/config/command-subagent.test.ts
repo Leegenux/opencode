@@ -16,6 +16,7 @@ import { Session } from "@opencode/core/session"
 import { SessionRunnerModel } from "@opencode/core/session/runner/model"
 import { LayerNode } from "@opencode/util/effect/layer-node"
 import { Global } from "@opencode/util/global"
+import { tempConfigFileSystem } from "../fixture/config-nodes"
 import { tempGlobalLayer } from "../fixture/global"
 import { offlineModels } from "../fixture/models"
 import { tmpdirScoped } from "../fixture/tmpdir"
@@ -27,6 +28,7 @@ const it = testEffect(
     llmLayer,
     AppNodeBuilder.build(LayerNode.group([Session.node, LocationServiceMap.node]), [
       Global.node.replace(tempGlobalLayer),
+      tempConfigFileSystem,
       offlineModels,
       Watcher.node.replace(Watcher.configured({ enabled: false })),
       LayerNodePlatform.aiClient.replace(llmLayer),
@@ -135,7 +137,8 @@ function project(
 ) {
   return Effect.gen(function* () {
     const tmp = yield* tmpdirScoped()
-    const definition = { description: "Review code", template: "Review $ARGUMENTS: !`printf ready`", ...command }
+    const output = process.platform === "win32" ? "[Console]::Out.Write('ready')" : "printf ready"
+    const definition = { description: "Review code", template: `Review $ARGUMENTS: !\`${output}\``, ...command }
     yield* Effect.promise(() =>
       Bun.write(
         path.join(tmp.path, "opencode.json"),

@@ -3402,16 +3402,16 @@ describe("ShellTool stopped", () => {
               "call-stopped",
               "cancel",
             )
-            const info = yield* shell.get(shellID)
+            // The call may return before the asynchronous stop has finished.
+            const info = yield* shell.wait(shellID)
             expect(info.status).toBe("killed")
             expect(yield* Effect.promise(() => fs.readFile(info.file, "utf8"))).toBe("first\nsecond\n")
-            expect(result).toEqual({
+            expect(result).toMatchObject({
               status: "error",
-              error: {
-                type: "tool.execution",
-                message: `first\nsecond\n\n[full output saved to ${info.file}]\n\nCommand interrupted by the user (shell ID: ${shellID}).`,
-              },
+              error: { type: "tool.execution" },
             })
+            const notice = `first\nsecond\n\n[full output saved to ${info.file}]\n\nCommand interrupted by the user (shell ID: ${shellID})`
+            expect([`${notice}.`, `${notice}; it is still being stopped.`]).toContain(result?.error?.message)
             expect((yield* jobs.get(shellID))?.status).not.toBe("running")
           }),
         )
