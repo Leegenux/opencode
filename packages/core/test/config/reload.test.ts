@@ -38,7 +38,7 @@ import { AbsolutePath } from "@opencode/core/schema"
 import { waitUntil } from "../lib/eventually"
 import { testEffect } from "../lib/effect"
 import { PluginTestLayer } from "../plugin/fixture"
-import { emptyCredentialNode, emptyWellknownNode } from "../fixture/config-nodes"
+import { emptyCredentialNode, emptyWellknownNode, tempConfigFileSystem } from "../fixture/config-nodes"
 import { location } from "../fixture/location"
 import { tmpdir } from "../fixture/tmpdir"
 
@@ -489,6 +489,7 @@ function liveConfig(directory: string, native?: Watcher.NativeInterface, options
     Global.node.replace(
       Global.layerWith({ config: path.join(directory, "global"), home: path.join(directory, "home") }),
     ),
+    tempConfigFileSystem,
     Credential.node.replace(emptyCredentialNode),
     WellKnown.node.replace(emptyWellknownNode),
     ...(native
