@@ -3411,7 +3411,7 @@ describe("ShellTool stopped", () => {
               error: { type: "tool.execution" },
             })
             const notice = `first\nsecond\n\n[full output saved to ${info.file}]\n\nCommand interrupted by the user (shell ID: ${shellID})`
-            expect([`${notice}.`, `${notice}; it is still being stopped.`]).toContain(result?.error?.message)
+            expect(result?.error?.message).toBeOneOf([`${notice}.`, `${notice}; it is still being stopped.`])
             expect((yield* jobs.get(shellID))?.status).not.toBe("running")
           }),
         )
