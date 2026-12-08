@@ -5,7 +5,7 @@ import { define } from "@opencode/plugin/effect/plugin"
 import { Goal } from "@opencode/schema/goal"
 import { SessionMessage } from "@opencode/schema/session-message"
 import { isExactRootFallback } from "@opencode/util/session-title-fallback"
-import { Cause, Clock, DateTime, Duration, Effect, FiberMap, Option, Schema, Stream } from "effect"
+import { Cause, Clock, DateTime, Duration, Effect, FiberMap, Option, Schema, SchemaGetter, Stream } from "effect"
 import { isDeepStrictEqual } from "node:util"
 import { KeyedMutex } from "../effect/keyed-mutex.js"
 import { KV } from "../kv.js"
@@ -56,7 +56,18 @@ const Verdict = Schema.Struct({
   blocker: Schema.optionalKey(Schema.Unknown),
   resolution: Schema.optionalKey(Schema.String),
   next_step: Schema.optionalKey(Schema.String),
-  progress: Schema.optionalKey(Schema.String),
+  // Reviewers may return progress as a list. An unusable progress note should not discard the verdict.
+  progress: Schema.optionalKey(
+    Schema.Union([
+      Schema.String,
+      Schema.Array(Schema.String).pipe(
+        Schema.decodeTo(Schema.String, {
+          decode: SchemaGetter.transform((items) => items.join("\n")),
+          encode: SchemaGetter.transform((text) => [text]),
+        }),
+      ),
+    ]).pipe(Schema.catchDecoding(() => Effect.succeedNone)),
+  ),
   completed: Schema.optionalKey(Schema.Array(Schema.String)),
   remaining: Schema.optionalKey(Schema.Array(Schema.String)),
 })
