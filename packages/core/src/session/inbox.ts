@@ -156,6 +156,7 @@ const promotedFromMessage = Effect.fn("SessionInbox.promotedFromMessage")(functi
         metadata: message.metadata,
       }),
     })
+  if (message.type === "synthetic" && message.deferUntilUser) return yield* new LifecycleConflict({ id })
   if (message.type === "synthetic")
     return Synthetic.make({
       ...base,
@@ -417,12 +418,18 @@ export const projectDelivered = Effect.fn("SessionInbox.projectDelivered")(funct
 
 /** A consumed row with its payload as stored, so user file refs reach the message without their blobs. */
 export type Delivered =
-  | { readonly id: SessionMessage.ID; readonly type: "user"; readonly payload: SessionStored.UserPayload }
+  | {
+      readonly id: SessionMessage.ID
+      readonly type: "user"
+      readonly inputSeq: number
+      readonly payload: SessionStored.UserPayload
+    }
   | { readonly id: SessionMessage.ID; readonly type: "synthetic"; readonly payload: SyntheticPayload }
   | { readonly id: SessionMessage.ID; readonly type: "compaction" | "move" }
 
 const delivered = (row: typeof SessionInboxTable.$inferSelect): Delivered => {
-  if (row.type === "user") return { id: row.id, type: "user", payload: decodeStoredUser(row.payload) }
+  if (row.type === "user")
+    return { id: row.id, type: "user", inputSeq: row.enqueued_seq, payload: decodeStoredUser(row.payload) }
   if (row.type === "synthetic") return { id: row.id, type: "synthetic", payload: decodeSynthetic(row.payload) }
   return { id: row.id, type: row.type }
 }
