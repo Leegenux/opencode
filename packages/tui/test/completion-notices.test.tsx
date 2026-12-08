@@ -3,6 +3,7 @@ import { type Renderable, ScrollBoxRenderable } from "@opentui/core"
 import { createTestRenderer } from "@opentui/core/testing"
 import { Effect, FileSystem } from "effect"
 import { Global } from "@opencode/util/global"
+import { createAppFixture } from "./fixture/app"
 import { createEventStream, createFetch, directory, json } from "./fixture/tui-client"
 import { tmpdir } from "./fixture/fixture"
 
@@ -128,6 +129,37 @@ test.each([40])("shell completion notices do not navigate at width %s", async (w
     await task
     await server.stop()
   }
+})
+
+test("renders a deferred synthetic notice in a reopened session with an empty inbox", async () => {
+  const session = {
+    id: "ses_deferred_notice",
+    title: "Memory update",
+    projectID: "project",
+    location: { directory },
+    cost: 0,
+    tokens: { input: 0, output: 0, reasoning: 0, cache: { read: 0, write: 0 } },
+    time: { created: 0, updated: 1 },
+  }
+  const notice = {
+    id: "msg_deferred_notice",
+    type: "synthetic",
+    text: "Hermes Memory\nUpdated profile.",
+    description: "Hermes Memory · Updated profile.",
+    deferUntilUser: true,
+    time: { created: 1 },
+  }
+  await using setup = await createAppFixture({
+    args: { sessionID: session.id },
+    fetch: (url) => {
+      if (url.pathname === "/api/session") return json({ data: [session], cursor: {} })
+      if (url.pathname === `/api/session/${session.id}`) return json({ data: session })
+      if (url.pathname === `/api/session/${session.id}/message`) return json({ data: [notice], cursor: {} })
+      if (url.pathname.endsWith("/inbox") || url.pathname.endsWith("/permission")) return json({ data: [] })
+      return undefined
+    },
+  })
+  await setup.waitForFrame((frame) => frame.includes(notice.description))
 })
 
 test.each([40])("subagent completion notices navigate to the child session at width %s", async (width) => {

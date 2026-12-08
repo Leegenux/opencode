@@ -286,6 +286,7 @@ export const Synthetic = Event.durable({
   ...options,
   schema: {
     ...Base,
+    historyID: SessionMessage.ID.pipe(optional),
     text: Schema.String,
     description: Schema.String.pipe(optional),
     metadata: Schema.Record(Schema.String, Schema.Unknown).pipe(optional),

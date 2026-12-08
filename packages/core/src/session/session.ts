@@ -363,6 +363,7 @@ export const make = Effect.fn("Session.make")(function* () {
     inbox,
     prompt,
     synthetic,
+    appendSynthetic: SessionSynthetic.append(store, bus),
     shell,
     skill,
     compact,

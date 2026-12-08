@@ -12,6 +12,7 @@ import { ascending } from "./identifier.js"
 import { Shell as ShellSchema } from "./shell.js"
 import { FinishReason } from "./llm.js"
 import { SessionError } from "./session-error.js"
+import { SessionID } from "./session-id.js"
 import { Agent } from "./agent.js"
 import { Skill as SkillSchema } from "./skill.js"
 import { Money } from "./money.js"
@@ -96,8 +97,16 @@ export const Synthetic = Schema.Struct({
   ...Base,
   text: Schema.String,
   description: Schema.String.pipe(optional),
+  deferUntilUser: Schema.Literal(true).pipe(optional),
   type: Schema.tag("synthetic"),
 }).annotate({ identifier: "Session.Message.Synthetic" })
+export const AppendSyntheticInput = Schema.Struct({
+  sessionID: SessionID,
+  id: ID,
+  text: Schema.String,
+  description: Schema.String.pipe(optional),
+})
+export type AppendSyntheticInput = typeof AppendSyntheticInput.Type
 
 export interface System extends Schema.Schema.Type<typeof System> {}
 export const System = Schema.Struct({

@@ -645,6 +645,7 @@ export const makeFactory = Effect.fn("PluginHost.makeFactory")(function* (plugin
       }),
       move: sessions.move,
       synthetic: sessions.synthetic,
+      appendSynthetic: (input) => sessions.appendSynthetic(input).pipe(Effect.asVoid),
       interrupt: (input) =>
         sessions
           .interrupt(input.sessionID, { resume: input.resume })

@@ -41,4 +41,8 @@ export const UserPayload = Schema.Struct({ ...SessionInbox.UserPayload.fields, f
 
 /** A `session_message` user message as stored, whose files may be refs. */
 export interface User extends Schema.Schema.Type<typeof User> {}
-export const User = Schema.Struct({ ...SessionMessage.User.fields, files })
+export const User = Schema.Struct({
+  ...SessionMessage.User.fields,
+  files,
+  inputSeq: Schema.Number.pipe(Schema.optional),
+})

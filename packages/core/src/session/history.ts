@@ -1,4 +1,4 @@
-import { and, asc, desc, eq, gte, inArray, lt, or, sql } from "drizzle-orm"
+import { and, asc, desc, eq, gt, gte, inArray, lt, or, sql } from "drizzle-orm"
 import { Message } from "@opencode/ai/effect"
 import { Effect, Option, Schema, SchemaGetter } from "effect"
 import type { Model } from "@opencode/schema/model"
@@ -218,15 +218,88 @@ export const decodeMessageRowsWithRefs = Effect.fnUntraced(function* (
   )
 })
 
+const isDeferredNotice = (message: SessionMessage.MediaInfo) =>
+  message.type === "synthetic" && message.deferUntilUser === true
+
+type HistoryEntry<M = SessionMessage.Info> = { readonly seq: number; readonly inputSeq: number; readonly message: M }
+
+const historyEntry = <M>(
+  row: Pick<typeof SessionMessageTable.$inferSelect, "seq" | "data">,
+  message: M,
+): HistoryEntry<M> => ({
+  seq: row.seq,
+  inputSeq: "inputSeq" in row.data ? (row.data.inputSeq ?? row.seq) : row.seq,
+  message,
+})
+
+/** Keep notices out of continuations and place them just before the next user input. */
+function deferNotices<M extends SessionMessage.MediaInfo>(entries: readonly HistoryEntry<M>[]): HistoryEntry<M>[] {
+  const context: HistoryEntry<M>[] = []
+  const pending: HistoryEntry<M>[] = []
+  for (const entry of entries) {
+    const current = entry.message
+    if (isDeferredNotice(current)) {
+      pending.push(entry)
+      continue
+    }
+    if (current.type === "user" && pending.length) {
+      // A previously queued prompt may be delivered after the notice without being a new input.
+      const remaining = pending.findIndex((notice) => notice.seq >= entry.inputSeq)
+      context.push(...pending.splice(0, remaining < 0 ? pending.length : remaining))
+    }
+    context.push(entry)
+  }
+  return context
+}
+
+/** Retain notices the compacted prefix had no user input to consume. */
+const noticesBeforeCompaction = Effect.fnUntraced(function* (
+  db: DatabaseService,
+  sessionID: SessionSchema.ID,
+  seq: number,
+) {
+  const previousUser = yield* db
+    .select({
+      seq: sql<
+        number | null
+      >`max(coalesce(json_extract(${SessionMessageTable.data}, '$.inputSeq'), ${SessionMessageTable.seq}))`,
+    })
+    .from(SessionMessageTable)
+    .where(
+      and(
+        eq(SessionMessageTable.session_id, sessionID),
+        eq(SessionMessageTable.type, "user"),
+        lt(SessionMessageTable.seq, seq),
+      ),
+    )
+    .get()
+    .pipe(Effect.orDie)
+  const rows = yield* db
+    .select()
+    .from(SessionMessageTable)
+    .where(
+      and(
+        eq(SessionMessageTable.session_id, sessionID),
+        eq(SessionMessageTable.type, "synthetic"),
+        sql`json_extract(${SessionMessageTable.data}, '$.deferUntilUser') = 1`,
+        previousUser?.seq != null ? gt(SessionMessageTable.seq, previousUser.seq) : undefined,
+        lt(SessionMessageTable.seq, seq),
+      ),
+    )
+    .orderBy(asc(SessionMessageTable.seq))
+    .all()
+    .pipe(Effect.orDie)
+  return yield* Effect.forEach(rows, (row) =>
+    decodeMessageRow(row).pipe(Effect.map((message) => historyEntry(row, message))),
+  )
+})
+
 const messageEntries = Effect.fnUntraced(function* (
   db: DatabaseService,
   sessionID: SessionSchema.ID,
   boundary: Boundary,
   before?: number,
-): Effect.fn.Return<
-  ReadonlyArray<{ readonly seq: number; readonly message: SessionMessage.Info }>,
-  MessageDecodeError
-> {
+): Effect.fn.Return<ReadonlyArray<HistoryEntry>, MessageDecodeError> {
   const compaction = yield* latestCompaction(db, sessionID, boundary, before)
   const rows = yield* db
     .select()
@@ -242,14 +315,16 @@ const messageEntries = Effect.fnUntraced(function* (
     .pipe(Effect.orDie)
   const decoded = yield* Effect.forEach(
     yield* SessionBlob.hydrate(db, yield* withParts(db, rows)),
-    (row) => decodeMessageRow(row).pipe(Effect.map((message) => ({ seq: row.seq, message }))),
+    (row) => decodeMessageRow(row).pipe(Effect.map((message) => historyEntry(row, message))),
     { concurrency: 1 },
   )
   // A window that cannot replay leaves nothing to start from, so read from the compaction before it.
   const start = decoded[0]
   if (compaction && start && !replayable(start.message, boundary))
     return yield* messageEntries(db, sessionID, boundary, compaction.seq)
-  const entries = compaction ? yield* withRecentText(db, sessionID, decoded) : decoded
+  const compacted = compaction ? yield* withRecentText(db, sessionID, decoded) : decoded
+  const deferred = compaction ? yield* noticesBeforeCompaction(db, sessionID, compaction.seq) : []
+  const entries = deferNotices([...deferred, ...compacted])
   // Re-expansion may cross a native checkpoint whose completion already advanced the instruction
   // epoch: the baseline supersedes the chronological updates before it. Forks seed their baseline
   // at sequence 0 but retain parent sequences, so the copied checkpoint still retires them.
@@ -274,7 +349,7 @@ const messageEntries = Effect.fnUntraced(function* (
 const withRecentText = Effect.fnUntraced(function* (
   db: DatabaseService,
   sessionID: SessionSchema.ID,
-  entries: ReadonlyArray<{ readonly seq: number; readonly message: SessionMessage.Info }>,
+  entries: ReadonlyArray<HistoryEntry>,
 ) {
   const first = entries[0]
   const compaction = first?.message
@@ -302,8 +377,16 @@ const withRecentText = Effect.fnUntraced(function* (
     .all()
     .pipe(Effect.orDie)
   // The recent text names attachments by mime and name only, so their bytes are never read.
-  const kept = yield* Effect.forEach(yield* withParts(db, rows), decodeStoredRow, { concurrency: 1 })
-  const recent = kept.map(SessionRecentText.messageToText).filter(Boolean).join("\n\n")
+  const kept = yield* Effect.forEach(
+    yield* withParts(db, rows),
+    (row) => decodeStoredRow(row).pipe(Effect.map((message) => historyEntry(row, message))),
+    { concurrency: 1 },
+  )
+  const deferred = yield* noticesBeforeCompaction(db, sessionID, start.seq)
+  const recent = deferNotices([...deferred, ...kept])
+    .map(({ message }) => SessionRecentText.messageToText(message))
+    .filter(Boolean)
+    .join("\n\n")
   return [{ ...first, message: { ...compaction, metadata: { ...compaction.metadata, recent } } }, ...entries.slice(1)]
 })
 

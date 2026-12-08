@@ -261,7 +261,9 @@ export function placeNotice(
 
   if (placement === "hidden") return timelineNoticeRequired(message) ? "separate" : "hidden"
 
-  return source === "subagent" || source === "shell" ? "separate" : placement
+  return source === "subagent" || source === "shell" || (message.type === "synthetic" && message.deferUntilUser)
+    ? "separate"
+    : placement
 }
 
 /** What the user did and what changed the session: a goal, a switch of agent, model or place, and a compaction. */

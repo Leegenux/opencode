@@ -1522,6 +1522,73 @@ describe("SessionRunnerLLM", () => {
     expect(yield* s.messages).toMatchObject([{ id: message.id, type: "user", text: "Run automatically" }])
   })
 
+  scenario("appends a durable notice while idle before the next user request", function* (s) {
+    const id = SessionMessage.ID.create()
+    const notice = { sessionID, id, text: "Memory updated" }
+    const liveIDs: string[] = []
+    const unsubscribe = yield* s.bus.listen((event) =>
+      Effect.sync(() => {
+        if (event.type === "session.synthetic") liveIDs.push(SessionMessage.ID.fromEvent(event.id))
+      }),
+    )
+    yield* Effect.all([s.session.appendSynthetic(notice), s.session.appendSynthetic(notice)], { concurrency: 2 })
+    yield* s.session.appendSynthetic({ ...notice, text: "Do not replace the original" })
+    yield* unsubscribe
+
+    expect(yield* s.messages).toMatchObject([{ id, type: "synthetic", text: notice.text }])
+    expect(liveIDs).toEqual([id])
+    expect(yield* s.session.inbox(sessionID)).toEqual([])
+    expect(yield* s.context).toEqual([])
+    expect(s.requests).toHaveLength(0)
+
+    yield* s.runPrompt("Read the update")
+    expect(s.requests).toHaveLength(1)
+    expect(userTexts(s.requests[0])).toEqual([notice.text, "Read the update"])
+  })
+  scenario("defers an appended notice past a user prompt already in the inbox", function* (s) {
+    yield* s.admit("Already submitted")
+    const notice = { sessionID, id: SessionMessage.ID.create(), text: "Memory updated after submission" }
+    yield* s.session.appendSynthetic(notice)
+    yield* s.llm.push(TestLLM.stop())
+    yield* s.resume
+    expect(s.requests.map(userTexts)).toEqual([["Already submitted"]])
+
+    yield* s.runPrompt("Submitted after the notice")
+    expect(userTexts(s.requests[1])).toEqual(["Already submitted", notice.text, "Submitted after the notice"])
+  })
+  scenario("preserves a deferred notice across compaction before the next prompt", function* (s) {
+    yield* s.runPrompt("First")
+    const notice = { sessionID, id: SessionMessage.ID.create(), text: "Memory updated during idle" }
+    yield* s.session.appendSynthetic(notice)
+    yield* s.llm.push(TestLLM.text("## Objective\n- summary", "idle-summary"))
+    yield* s.session.compact({ sessionID })
+    yield* s.resume
+
+    expect(s.requests).toHaveLength(2)
+    expect(JSON.stringify(s.requests[1].messages)).not.toContain(notice.text)
+    yield* s.runPrompt("Read the update after compaction")
+    expect(s.requests).toHaveLength(3)
+    expect(userTexts(s.requests[2]).slice(-2)).toEqual([notice.text, "Read the update after compaction"])
+  })
+  scenario("keeps an appended notice out of the active turn and its tool continuation", function* (s) {
+    yield* s.admit("Start work")
+    yield* s.llm.push(TestLLM.toolCall("call-echo", "echo", { text: "working" }), TestLLM.stop())
+    const firstStream = yield* s.llm.gate()
+    const running = yield* s.resume.pipe(Effect.forkChild({ startImmediately: true }))
+    yield* firstStream.started
+    const notice = { sessionID, id: SessionMessage.ID.create(), text: "Skill activated" }
+    yield* s.session.appendSynthetic(notice)
+    expect((yield* s.messages).some((message) => message.id === notice.id)).toBe(true)
+    expect(yield* s.session.inbox(sessionID)).toEqual([])
+    yield* firstStream.release
+    yield* Fiber.join(running)
+
+    expect(s.requests).toHaveLength(2)
+    expect(s.requests.map(userTexts)).toEqual([["Start work"], ["Start work"]])
+    yield* s.runPrompt("Continue with the Skill")
+    expect(s.requests).toHaveLength(3)
+    expect(userTexts(s.requests[2])).toEqual(["Start work", notice.text, "Continue with the Skill"])
+  })
   scenario("runs a follow-up when synthetic input arrives during an active continuation", function* (s) {
     const secondStarted = yield* Deferred.make<void>()
     const releaseSecond = yield* Deferred.make<void>()

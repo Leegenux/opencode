@@ -265,6 +265,9 @@ export interface Interface {
   readonly synthetic: (
     input: Parameters<Session.Handle["synthetic"]>[0] & { sessionID: SessionSchema.ID },
   ) => ReturnType<Session.Handle["synthetic"]>
+  readonly appendSynthetic: (
+    input: SessionMessage.AppendSyntheticInput,
+  ) => Effect.Effect<SessionMessage.Synthetic, NotFoundError | SyntheticConflictError>
   readonly revert: {
     readonly stage: (input: {
       sessionID: SessionSchema.ID
@@ -577,6 +580,7 @@ const layer = Layer.effect(
       }),
       resume: sessions.operations.resume,
       synthetic: (input) => sessions.operations.synthetic(input.sessionID, input),
+      appendSynthetic: sessions.operations.appendSynthetic,
       interrupt: sessions.operations.interrupt,
       revert: {
         stage: (input) =>

@@ -1079,6 +1079,7 @@ function projectSession(
           yield* insertMessage(db, event, {
             id: input.id,
             type: "user",
+            inputSeq: input.inputSeq,
             metadata: input.payload.metadata,
             text: input.payload.text,
             files: input.payload.files,
@@ -1204,8 +1205,22 @@ function projectSession(
         yield* SessionBlob.releaseFrom(db, event.data.sessionID, boundary.seq)
         yield* repl.releaseFrom(db, event.data.sessionID, boundary.seq)
       })
-    case SessionEvent.MessageContentUpdated.type:
     case SessionEvent.Synthetic.type:
+      return Effect.gen(function* () {
+        const id = event.data.historyID
+        if (id !== undefined) {
+          const stored = yield* db
+            .select({ id: SessionMessageTable.id })
+            .from(SessionMessageTable)
+            .where(eq(SessionMessageTable.id, id))
+            .get()
+            .pipe(Effect.orDie)
+          if (stored || (yield* SessionInbox.find(db, id)))
+            return yield* Effect.die(new SessionInbox.LifecycleConflict({ id }))
+        }
+        yield* run(db, event)
+      })
+    case SessionEvent.MessageContentUpdated.type:
     case SessionEvent.Skill.Activated.type:
     case SessionEvent.Shell.Started.type:
     case SessionEvent.Shell.Ended.type:

@@ -244,5 +244,7 @@ export type SessionDomain = Pick<
   | "form"
 > &
   Pick<ExperimentalSessionApi, "wait" | "instructions"> & {
+    /** Append a durable notice without waking the model. It enters context at the next user prompt. */
+    readonly appendSynthetic: (input: SessionMessage.AppendSyntheticInput) => Promise<void>
     readonly hook: ModelHooks<SessionHooks>
   }
