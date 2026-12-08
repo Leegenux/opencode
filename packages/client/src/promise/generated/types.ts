@@ -603,6 +603,7 @@ export type SessionMessageSynthetic = {
   time: { created: number }
   text: string
   description?: string
+  deferUntilUser?: true
   type: "synthetic"
 }
 
@@ -1793,7 +1794,13 @@ export type SessionSynthetic = {
   type: "session.synthetic"
   durable: { aggregateID: string; seq: EventSeq; version: 1 }
   location?: LocationRef
-  data: { sessionID: SessionID; text: string; description?: string; metadata?: { [x: string]: any } }
+  data: {
+    sessionID: SessionID
+    historyID?: SessionMessageID
+    text: string
+    description?: string
+    metadata?: { [x: string]: any }
+  }
 }
 
 export type SessionSkillActivated = {
