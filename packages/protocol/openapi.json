@@ -21890,6 +21890,9 @@
               "all_flags": {
                 "type": "boolean"
               },
+              "natural_goals": {
+                "type": "boolean"
+              },
               "todo": {
                 "type": "boolean"
               },
@@ -30399,6 +30402,10 @@
           "description": {
             "type": "string"
           },
+          "deferUntilUser": {
+            "type": "boolean",
+            "enum": [true]
+          },
           "type": {
             "type": "string",
             "enum": ["synthetic"]
@@ -37098,6 +37105,9 @@
             "properties": {
               "sessionID": {
                 "$ref": "#/components/schemas/Session.ID"
+              },
+              "historyID": {
+                "$ref": "#/components/schemas/Session.Message.ID"
               },
               "text": {
                 "type": "string"

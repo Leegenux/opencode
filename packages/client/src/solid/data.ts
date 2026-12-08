@@ -1175,6 +1175,7 @@ export function createData(config: CreateDataInput) {
         message.insert(event.data.sessionID, {
           id: SessionMessage.ID.fromEvent(event.id),
           type: "synthetic",
+          ...(event.data.historyID === undefined ? {} : { deferUntilUser: true }),
           text: event.data.text,
           description: event.data.description,
           metadata: event.data.metadata,
