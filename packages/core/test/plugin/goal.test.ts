@@ -1228,6 +1228,43 @@ describe("goal plugin", () => {
     }),
   )
 
+  it.live("continues when reviewer progress is a list or has an invalid shape", () =>
+    Effect.gen(function* () {
+      const session = yield* project()
+      const sessions = yield* Session.Service
+      const verdicts = reviewer(
+        JSON.stringify({
+          verdict: "continue",
+          reason: "The integration still needs verification.",
+          next_step: "Run the integration check.",
+          completed: ["Built the plugin"],
+          remaining: ["Run the integration check", "Verify the installed build"],
+          progress: ["Built the plugin", "Passed the unit tests"],
+        }),
+        JSON.stringify({
+          verdict: "continue",
+          reason: "The installed build still needs verification.",
+          next_step: "Verify the installed build.",
+          completed: ["Ran the integration check"],
+          remaining: ["Verify the installed build"],
+          progress: { detail: "The integration check passed" },
+        }),
+        '{"verdict":"done","reason":"The installed build passed verification."}',
+      )
+      yield* serve(verdicts.respond)
+
+      yield* sessions.command({ sessionID: session.id, command: "goal", text: "Verify the release" })
+      yield* sessions.wait(session.id)
+
+      expect(yield* goal(session.id)).toMatchObject({
+        status: "complete",
+        rounds: 2,
+        checkpoint: { progress: "Built the plugin\nPassed the unit tests" },
+      })
+      expect(verdicts.asked()).toBe(3)
+    }),
+  )
+
   it.live("waits for a background subagent instead of judging", () =>
     Effect.gen(function* () {
       const session = yield* project()
