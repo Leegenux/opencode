@@ -69,6 +69,7 @@ function SessionTabSlot(
     hideAvatar?: boolean
     active: boolean
     orientation: "horizontal" | "vertical"
+    navigateOnClick?: boolean
     session: SessionInfo | undefined
     preparing: boolean
     unread: boolean
@@ -160,6 +161,7 @@ function SessionTabSlot(
         active={props.active}
         dragging={props.customDrag ? !!props.dragSource : sortable.isDragSource()}
         orientation={props.orientation}
+        navigateOnClick={props.navigateOnClick}
         contextMenuExtra={props.contextMenuExtra}
       />
       {props.footer}
@@ -179,6 +181,7 @@ function SessionTabEntry(
     active: boolean
     highlightActive?: boolean
     orientation: "horizontal" | "vertical"
+    navigateOnClick?: boolean
     serverCtx: ServerCtx | undefined
     view: SessionTabView
     status: SessionTabStatus | undefined
@@ -256,6 +259,7 @@ function SessionTabEntry(
         hideAvatar={props.hideAvatar}
         active={props.active && props.highlightActive !== false}
         orientation={props.orientation}
+        navigateOnClick={props.navigateOnClick}
         session={session()}
         preparing={props.view.phase === "preparing"}
         unread={props.status?.unread() ?? false}
@@ -535,6 +539,7 @@ function DraftTabSlot(
     label?: string
     active: boolean
     orientation: "horizontal" | "vertical"
+    navigateOnClick?: boolean
     title: string
     shortcut?: number
     customDrag?: boolean
@@ -606,6 +611,7 @@ function DraftTabSlot(
         active={props.active}
         dragging={props.customDrag ? !!props.dragSource : sortable.isDragSource()}
         orientation={props.orientation}
+        navigateOnClick={props.navigateOnClick}
         contextMenuExtra={props.contextMenuExtra}
       />
       {props.footer}
@@ -655,6 +661,7 @@ export type TabStripLeading = {
 
 export function TitlebarTabStrip(props: {
   orientation?: "horizontal" | "vertical"
+  mobileDrawer?: boolean
   highlightActive?: boolean
   tabs: Tab[]
   /** Groups the rendered tabs. Tabs in no section stay open but are not shown. Top tabs show no headers or footers. */
@@ -788,6 +795,7 @@ export function TitlebarTabStrip(props: {
     const group = section ? `tab:${section.key}` : undefined
     const menuExtra = props.tabContextMenu ? () => props.tabContextMenu!(tab) : undefined
     let ref!: HTMLDivElement
+    // Session metadata can refresh mid-drag. Only an order change should sync the index to dnd-kit.
     const visibleIndex = createMemo(() => model.visiblePositions().get(id) ?? -1)
 
     const hasOthers = createMemo(() => {
@@ -844,6 +852,7 @@ export function TitlebarTabStrip(props: {
           active={active()}
           highlightActive={props.highlightActive}
           orientation={vertical() ? "vertical" : "horizontal"}
+          navigateOnClick={props.mobileDrawer}
           serverCtx={serverCtx()}
           view={view()}
           status={status()}
@@ -878,6 +887,7 @@ export function TitlebarTabStrip(props: {
         label={label()}
         active={active() && props.highlightActive !== false}
         orientation={vertical() ? "vertical" : "horizontal"}
+        navigateOnClick={props.mobileDrawer}
         title={language.t("session.tab.session")}
         shortcut={shortcutNumber()}
         customDrag={!!customDrag()}
@@ -1021,9 +1031,14 @@ export function TitlebarTabStrip(props: {
           <DragDropProvider
             sensors={[
               PointerSensor.configure({
-                activationConstraints: (event) => [
-                  new PointerActivationConstraints.Distance({ value: tabDragActivationDistance(event.pointerType) }),
-                ],
+                activationConstraints: (event) => {
+                  // Use dnd-kit's touch defaults so an early swipe goes to the native scroller.
+                  if (props.mobileDrawer && event.pointerType === "touch") {
+                    return [new PointerActivationConstraints.Delay({ value: 250, tolerance: 5 })]
+                  }
+
+                  return [new PointerActivationConstraints.Distance({ value: tabDragActivationDistance(event.pointerType) })]
+                },
                 preventActivation: (event) =>
                   event.target instanceof Element &&
                   !!event.target.closest(

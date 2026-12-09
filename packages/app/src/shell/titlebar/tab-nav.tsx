@@ -94,6 +94,7 @@ export function TabNavItem(
     fallbackDirectory?: string
     onNavigate: () => void
     active?: boolean
+    navigateOnClick?: boolean
     suppressNavigation?: boolean
     dragging?: boolean
     pressed?: boolean
@@ -499,7 +500,7 @@ export function TabNavItem(
         }}
         onMouseDown={(event) => {
           // Navigate on mousedown to shave the press-release delay off tab switches.
-          if (event.button !== 0) return
+          if (event.button !== 0 || props.navigateOnClick) return
 
           if (editing()) return
 
@@ -509,8 +510,8 @@ export function TabNavItem(
         onClick={(event) => {
           event.preventDefault()
 
-          // Mouse navigation already happened on mousedown; detail 0 means keyboard activation.
-          if (event.detail > 0) return
+          // In press-to-navigate strips, click only handles keyboard activation.
+          if (event.detail > 0 && !props.navigateOnClick) return
 
           if (editing()) return
 
@@ -783,6 +784,7 @@ export function DraftTabItem(
     label?: string
     active?: boolean
     onNavigate: () => void
+    navigateOnClick?: boolean
     suppressNavigation?: boolean
     dragging?: boolean
     pressed?: boolean
@@ -840,7 +842,7 @@ export function DraftTabItem(
           }}
           onMouseDown={(event) => {
             // Navigate on mousedown to shave the press-release delay off tab switches.
-            if (event.button !== 0) return
+            if (event.button !== 0 || props.navigateOnClick) return
 
             if (props.suppressNavigation) return
             props.onNavigate()
@@ -848,8 +850,8 @@ export function DraftTabItem(
           onClick={(event) => {
             event.preventDefault()
 
-            // Mouse navigation already happened on mousedown; detail 0 means keyboard activation.
-            if (event.detail > 0) return
+            // In press-to-navigate strips, click only handles keyboard activation.
+            if (event.detail > 0 && !props.navigateOnClick) return
 
             if (props.suppressNavigation) return
             props.onNavigate()
