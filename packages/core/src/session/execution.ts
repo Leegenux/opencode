@@ -1,6 +1,7 @@
 export * as SessionExecution from "./execution.js"
 
-import { Cause, Clock, Context, Effect, Exit, Layer, Option } from "effect"
+import { Cause, Clock, Context, Effect, Exit, Layer, Option, Schema } from "effect"
+import { Job as JobSchema } from "@opencode/schema/job"
 import { Bus } from "../bus.js"
 import { CodeModeJob } from "../codemode/job.js"
 import { Database } from "../database/database.js"
@@ -66,8 +67,12 @@ export interface Interface {
 
 /** Routes execution from a Session ID to its selected instance's runner. */
 export class Service extends Context.Service<Service, Interface>()("@opencode/SessionExecution") {}
+export const IdleClock = Context.Reference<(() => number) | undefined>("@opencode/SessionExecution/IdleClock", {
+  defaultValue: () => undefined,
+})
 
 type InterruptReason = "user" | "shutdown"
+const isJobUpdate = Schema.is(JobSchema.Event.Updated)
 
 export function terminal(exit: Exit.Exit<void, SessionRunner.RunError>, reason?: InterruptReason) {
   if (Exit.isSuccess(exit)) return { type: "succeeded" as const }
@@ -84,6 +89,27 @@ export const layer = Layer.effect(
     const bus = yield* Bus.Service
     const jobs = yield* Job.Service
     const inbox = yield* SessionInbox.Service
+    const clock = yield* Clock.Clock
+    const idleClock = (yield* IdleClock) ?? (() => clock.currentTimeMillisUnsafe())
+    let lastActivityAt: number | undefined
+    const idleMeasurements = new Map<SessionSchema.ID, number>()
+    const runningJobs = new Map<string, number>()
+    const recordActivity = (completedAt: number) => {
+      lastActivityAt = Math.max(lastActivityAt ?? completedAt, completedAt)
+    }
+    const unlisten = yield* bus.listen((event) => {
+      if (event.type !== JobSchema.Event.Updated.type || !isJobUpdate(event)) return Effect.void
+      const { id, status, time } = event.data.info
+      return Effect.sync(() => {
+        if (status === "running") {
+          runningJobs.set(id, time.started)
+          return
+        }
+        if (runningJobs.get(id) === time.started) runningJobs.delete(id)
+        recordActivity(idleClock())
+      })
+    })
+    yield* Effect.addFinalizer(() => unlisten)
     const scope = yield* Effect.scope
     const db = (yield* Database.Service).db
     const reportLifecycle = <A>(sessionID: SessionSchema.ID, effect: Effect.Effect<A>) =>
@@ -170,6 +196,7 @@ export const layer = Layer.effect(
         return yield* SessionRunner.Service.use((runner) =>
           runner.drain({
             sessionID,
+            idleForSeconds: idleMeasurements.get(sessionID),
             at,
             promotable,
             interruption: () => interruption(sessionID),
@@ -191,11 +218,18 @@ export const layer = Layer.effect(
         Reloaded: (result) => drain(sessionID, result.at, promotable),
       })
     })
-    const coordinator = yield* SessionRunCoordinator.make<SessionSchema.ID, SessionRunner.RunError, InterruptReason>({
+    let coordinator: SessionRunCoordinator.Coordinator<SessionSchema.ID, SessionRunner.RunError, InterruptReason>
+    coordinator = yield* SessionRunCoordinator.make<SessionSchema.ID, SessionRunner.RunError, InterruptReason>({
+      admitted: (sessionID, hasOtherExecution) => {
+        if (hasOtherExecution || runningJobs.size) idleMeasurements.set(sessionID, 0)
+        else if (lastActivityAt !== undefined)
+          idleMeasurements.set(sessionID, Math.max(0, idleClock() - lastActivityAt) / 1000)
+      },
       started: (sessionID) =>
         reportLifecycle(
           sessionID,
           Effect.gen(function* () {
+            if ((yield* jobs.runningBackground).length) idleMeasurements.set(sessionID, 0)
             // Bind before the started publication yields to SQLite so a cancel arriving during
             // that window still matches this generation.
             const before = yield* jobs.currentGeneration(sessionID)
@@ -252,6 +286,13 @@ export const layer = Layer.effect(
               Effect.ignoreCause({ log: "Error", message: "Subagent report delivery failed" }),
             )
           }),
+        ).pipe(
+          Effect.ensuring(
+            Effect.sync(() => {
+              idleMeasurements.delete(sessionID)
+              recordActivity(idleClock())
+            }),
+          ),
         ),
     })
     holder.coordinator = coordinator
