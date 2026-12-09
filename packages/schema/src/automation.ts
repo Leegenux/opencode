@@ -86,7 +86,18 @@ export const runSessionID = (id: ID, run: number) => SessionID.make(`ses_${id}_$
 /** Whether a Session is a `{ subagent }` run's child, which finishes without reporting to or waking its parent. */
 export const isRunSession = (sessionID: SessionID) => sessionID.startsWith("ses_aut_")
 
-export const PromptAction = Schema.Struct({ type: Schema.tag("prompt"), prompt: Schema.String, to: Target }).annotate({
+const PromptSkills = Schema.Array(Schema.String.check(Schema.isPattern(/\S/)))
+  .pipe(optional)
+  .annotate({
+    description:
+      "Names of Skills this prompt depends on. Skill maintenance can use these dependencies to keep the Skills available.",
+  })
+export const PromptAction = Schema.Struct({
+  type: Schema.tag("prompt"),
+  prompt: Schema.String,
+  to: Target,
+  skills: PromptSkills,
+}).annotate({
   identifier: "Automation.Action.Prompt",
 })
 export interface PromptAction extends Schema.Schema.Type<typeof PromptAction> {}
@@ -168,6 +179,7 @@ export const PromptActionInput = Schema.Struct({
     description:
       'Where the prompt goes: { session: "ses_..." }, or { subagent: "<agent>", model?: "providerID/modelID" | "providerID/modelID#variant" } to start a new child of the creating Session each run (model overrides the agent\'s and creating Session\'s). Defaults to the creating Session.',
   }),
+  skills: PromptSkills,
 }).annotate({ identifier: "Automation.PromptActionInput" })
 export interface PromptActionInput extends Schema.Schema.Type<typeof PromptActionInput> {}
 
@@ -212,7 +224,7 @@ export const Request = Schema.Struct({
   }),
   action: ActionInput.annotate({
     description:
-      'What it does: { type: "prompt", prompt, to? } sends a prompt; { type: "code", code, args? } runs Code Mode; { type: "shell", command } runs a fixed shell command.',
+      'Use { type: "prompt", prompt, to?, skills? } to send a prompt. Include the Skill names the prompt depends on in skills so Skill maintenance can protect them even when the automation is paused. Use { type: "code", code, args? } for Code Mode or { type: "shell", command } for a fixed shell command.',
   }),
   expires: Schema.String.pipe(optional).annotate({
     description: 'When it stops for good: an instant, a wall-clock time in tz, or "in 8 hours".',

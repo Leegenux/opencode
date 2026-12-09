@@ -62,6 +62,8 @@ type Execution<E, Reason> = {
  */
 export const make = <Key, E, Reason = never>(options: {
   readonly drain: (key: Key, force: boolean, scope: Promotable, continued: boolean) => Effect.Effect<void, E>
+  /** Observes admission before later wakes can register another execution. */
+  readonly admitted?: (key: Key, hasOtherExecution: boolean) => void
   /** Runs once when a process-local busy period begins, before its first drain. */
   readonly started?: (key: Key) => Effect.Effect<void>
   /**
@@ -98,6 +100,7 @@ export const make = <Key, E, Reason = never>(options: {
         scope,
         stopping: false,
       }
+      options.admitted?.(key, executions.size > Number(executions.has(key)))
       executions.set(key, execution)
       // The leading yield lets `owner` be assigned before the drain can settle, and keeps
       // failing self-waking executions from growing the stack across successor starts.

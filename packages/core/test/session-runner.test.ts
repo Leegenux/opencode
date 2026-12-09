@@ -36,6 +36,7 @@ import { EventTable } from "@opencode/core/event/sql"
 import { Project } from "@opencode/core/project"
 import { ProjectTable } from "@opencode/core/project/sql"
 import { Form } from "@opencode/core/form"
+import { Instance } from "@opencode/core/instance/service"
 import { Job } from "@opencode/core/job"
 import { AbsolutePath } from "@opencode/core/schema"
 import { Session } from "@opencode/core/session"
@@ -240,7 +241,7 @@ test("does not apply an ineligible tier without base pricing", () => {
 
 const resolvesModel: Effect.Effect<void, SessionRunnerModel.Error> = Effect.void
 
-const makeRunnerState = (compaction?: SessionRunnerModel.Resolved["compaction"]) => {
+const makeRunnerState = (nativeExecution: boolean) => {
   let toolBarrier: ToolBarrier | undefined
   const releaseTools = (barrier: ToolBarrier) =>
     Effect.sync(() => {
@@ -248,7 +249,8 @@ const makeRunnerState = (compaction?: SessionRunnerModel.Resolved["compaction"])
     }).pipe(Effect.andThen(Deferred.succeed(barrier.release, undefined)), Effect.asVoid)
   return {
     currentModel: model,
-    compaction,
+    compaction: undefined as SessionRunnerModel.Resolved["compaction"],
+    nativeExecution,
     modelResolveHook: resolvesModel,
     systemBaseline: "Initial context",
     systemRemoved: false,
@@ -479,7 +481,7 @@ const layer = Layer.unwrap(
       Plugin.node.replace(Layer.mock(Plugin.Service, { awaitActivation: Effect.suspend(() => state.activationHook) })),
       SessionModelTransport.node.replace(modelTransport),
     ]
-    const runnerLayer = AppNodeBuilder.build(SessionRunnerLLM.node, [
+    const runnerLayer = AppNodeBuilder.build(LayerNode.group([SessionRunnerLLM.node, Plugin.node]), [
       ...replacements,
       McpInstructions.node.replace(mcpInstructions),
     ])
@@ -568,12 +570,29 @@ const layer = Layer.unwrap(
         Bus.node.replace(Bus.configured({ persist: true })),
         LocationServiceMap.node.replace(promptLocationNode),
         Model.node.replace(promptModels),
-        SessionExecution.node.replace(execution),
+        state.nativeExecution
+          ? Instance.node.replace(
+              Layer.effect(
+                Instance.Service,
+                Effect.map(Layer.build(runnerLayer), (context) => ({
+                  provide: () => Effect.provide(context as Context.Context<Instance.Services>),
+                })),
+              ).pipe(Layer.orDie),
+            )
+          : SessionExecution.node.replace(execution),
       ],
     )
   }),
-).pipe(Layer.provideMerge(Layer.sync(RunnerState, makeRunnerState)), Layer.provideMerge(testLLM))
-const it = testEffect(layer)
+)
+const makeTestEffect = (nativeExecution: boolean) =>
+  testEffect(
+    layer.pipe(
+      Layer.provideMerge(Layer.sync(RunnerState, () => makeRunnerState(nativeExecution))),
+      Layer.provideMerge(testLLM),
+    ),
+  )
+const it = makeTestEffect(false)
+const nativeExecution = makeTestEffect(true)
 const sessionID = Session.ID.make("ses_runner_test")
 const otherSessionID = Session.ID.make("ses_runner_other")
 
@@ -1311,6 +1330,75 @@ describe("SessionRunnerLLM", () => {
     expect(idles).toEqual([2])
   })
 
+  nativeExecution.effect(
+    "measures the quiet interval before a wake from session and background activity",
+    Effect.gen(function* () {
+      const s = yield* setup
+      const hooks = yield* PluginHooks.Service
+      const jobs = yield* Job.Service
+      const measurements: (number | undefined)[] = []
+      yield* hooks.register("session", "experimental.idle", (event) =>
+        Effect.sync(() => {
+          const value = "idleForSeconds" in event ? event.idleForSeconds : undefined
+          measurements.push(typeof value === "number" ? value : undefined)
+        }),
+      )
+      yield* s.llm.push(TestLLM.text("First settled turn", "text-idle-baseline"))
+      yield* s.runPrompt("Establish the idle clock")
+      const cancelling = yield* Deferred.make<void>()
+      const releaseCancel = yield* Deferred.make<void>()
+      yield* jobs.start({
+        id: "idle-clock-shell",
+        type: "shell",
+        recovery: { kind: "shell", sessionID, shellID: "idle-clock-shell", command: "fixture" },
+        run: Effect.never,
+        cancel: Deferred.succeed(cancelling, undefined).pipe(Effect.andThen(Deferred.await(releaseCancel))),
+      })
+      yield* jobs.background("idle-clock-shell")
+      yield* TestClock.adjust("10 seconds")
+      yield* s.llm.push(TestLLM.text("Job is still running", "text-idle-busy"))
+      yield* s.runPrompt("Observe the running job")
+      yield* TestClock.adjust("5 seconds")
+      const cancel = yield* jobs.cancel("idle-clock-shell", { quiet: true }).pipe(Effect.forkChild)
+      yield* Deferred.await(cancelling)
+      yield* TestClock.adjust("2 seconds")
+      yield* s.llm.push(TestLLM.text("Job cancellation is pending", "text-idle-cancelling"))
+      yield* s.runPrompt("Observe the pending job cancellation")
+      yield* TestClock.adjust("1 second")
+      yield* Deferred.succeed(releaseCancel, undefined)
+      yield* Fiber.join(cancel)
+      yield* TestClock.adjust("7199 seconds")
+      yield* s.llm.push(TestLLM.text("Before the threshold", "text-idle-before"))
+      yield* s.runPrompt("Wake before the idle threshold")
+      yield* TestClock.adjust("7200 seconds")
+      yield* s.llm.push(TestLLM.text("At the threshold", "text-idle-at"))
+      yield* s.runPrompt("Wake at the idle threshold")
+      expect(measurements).toEqual([undefined, 0, 0, 7199, 7200])
+
+      const execution = yield* SessionExecution.Service
+      yield* insertSession(otherSessionID)
+      yield* TestClock.adjust("7200 seconds")
+      yield* s.admit("Wake first after the quiet interval")
+      yield* s.session.prompt({
+        sessionID: otherSessionID,
+        text: "Wake another session at the same clock time",
+        resume: false,
+      })
+      const admitted = new Map<Session.ID, number | undefined>()
+      yield* hooks.register("session", "experimental.idle", (event) =>
+        Effect.sync(() => {
+          admitted.set(event.sessionID, event.idleForSeconds)
+        }),
+      )
+      yield* s.llm.push(TestLLM.text("First wake", "text-first-wake"), TestLLM.text("Second wake", "text-second-wake"))
+      yield* execution.wake(sessionID)
+      yield* execution.wake(otherSessionID)
+      yield* execution.awaitIdle(sessionID)
+      yield* execution.awaitIdle(otherSessionID)
+      expect(admitted.get(sessionID)).toBe(7200)
+      expect(admitted.get(otherSessionID)).toBe(0)
+    }),
+  )
   scenario("passes background work of the session and its descendants to the idle hook", function* (s) {
     const jobs = yield* Job.Service
     const hooks = yield* PluginHooks.Service

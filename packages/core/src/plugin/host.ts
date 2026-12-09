@@ -527,6 +527,7 @@ export const makeFactory = Effect.fn("PluginHost.makeFactory")(function* (plugin
     skill: {
       list: () => response(skill.list()),
       reload: skill.reload,
+      scheduledReferences: () => automations.skillReferences(location.project.id),
       transform: (callback) =>
         skill.transform((editor) => {
           callback({

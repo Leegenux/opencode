@@ -204,6 +204,8 @@ export type SessionIdleBackground =
 export interface SessionIdle {
   readonly sessionID: Session.ID
   readonly background: ReadonlyArray<SessionIdleBackground>
+  /** Host quiet time before this execution, in seconds. Zero when other work was active. */
+  readonly idleForSeconds?: number
 }
 
 export interface SessionHooks {

@@ -107,6 +107,8 @@ export interface Interface {
   ) => Effect.Effect<Info, InvalidError | DisabledError | Session.NotFoundError | Permission.Error>
   /** Oldest first, leaving out automations whose directory has automations off. */
   readonly list: (input?: ListInput) => Effect.Effect<Info[], InvalidError | DisabledError | Session.NotFoundError>
+  /** Dependencies of retained automations owned by this project, including disabled locations. */
+  readonly skillReferences: (projectID: ProjectID) => Effect.Effect<readonly string[]>
   /**
    * These fail with DisabledError when the automation's directory has automations off. `get` with a `projectID`
    * treats an automation in another project as missing, whatever its directory's config.
@@ -1161,7 +1163,7 @@ const layer = Layer.effect(
               return yield* new InvalidError({ reason: "A prompt to a subagent needs a session to be its parent" })
             yield* subagent(owner, to.subagent, invocation, to.model)
           }
-          return { type: "prompt" as const, prompt: action.prompt, to }
+          return { ...action, to }
         }
         case "shell": {
           if (!owner) return yield* new InvalidError({ reason: "A shell action needs a session" })
@@ -1272,6 +1274,20 @@ const layer = Layer.effect(
           .pipe(Effect.orDie)
         yield* doorbell.open
         return info(row)
+      }),
+      skillReferences: Effect.fn("Automation.skillReferences")(function* (projectID: ProjectID) {
+        const rows = yield* db
+          .select({ action: AutomationTable.action })
+          .from(AutomationTable)
+          .where(eq(AutomationTable.project_id, projectID))
+          .all()
+          .pipe(Effect.orDie)
+        const names = new Set<string>()
+        for (const { action } of rows) {
+          if (action.type !== "prompt") continue
+          for (const name of action.skills ?? []) names.add(name.trim())
+        }
+        return [...names]
       }),
       list: Effect.fn("Automation.list")(function* (input) {
         if (input?.sessionID !== undefined) {

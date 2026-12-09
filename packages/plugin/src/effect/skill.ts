@@ -14,4 +14,6 @@ export interface SkillEditor {
 export interface SkillDomain extends SkillApi<unknown> {
   readonly transform: Transform<SkillEditor>
   readonly reload: () => Effect.Effect<void>
+  /** Skill names required by retained automations in this plugin's project. */
+  readonly scheduledReferences?: () => Effect.Effect<readonly string[]>
 }

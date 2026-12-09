@@ -208,6 +208,7 @@ const layer = Layer.effect(
                       hooks.trigger("session", "experimental.idle", {
                         sessionID,
                         background,
+                        ...(input.idleForSeconds !== undefined ? { idleForSeconds: input.idleForSeconds } : {}),
                         withoutPendingInput: inbox.withoutPendingInput(sessionID),
                       }),
                     ),

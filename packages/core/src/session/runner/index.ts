@@ -49,6 +49,7 @@ export interface Interface {
   /** Drains eligible durable work, returning transient state when execution must continue at a new Location. */
   readonly drain: (input: {
     readonly sessionID: SessionSchema.ID
+    readonly idleForSeconds?: number
     /** Where this drain picks up; defaults to unforced fresh work. */
     readonly at?: Position
     /** "steer" settles the active intent without promoting queued next-turn work. */

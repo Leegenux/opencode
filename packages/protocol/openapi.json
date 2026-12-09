@@ -19753,6 +19753,12 @@
           },
           "to": {
             "$ref": "#/components/schemas/Automation.Target"
+          },
+          "skills": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            }
           }
         },
         "required": ["type", "prompt", "to"],
@@ -19785,7 +19791,7 @@
             "$ref": "#/components/schemas/Automation.ShellActionInput"
           }
         ],
-        "description": "What it does: { type: \"prompt\", prompt, to? } sends a prompt; { type: \"code\", code, args? } runs Code Mode; { type: \"shell\", command } runs a fixed shell command."
+        "description": "Use { type: \"prompt\", prompt, to?, skills? } to send a prompt. Include the Skill names the prompt depends on in skills so Skill maintenance can protect them even when the automation is paused. Use { type: \"code\", code, args? } for Code Mode or { type: \"shell\", command } for a fixed shell command."
       },
       "Automation.CodeActionInput": {
         "type": "object",
@@ -19929,6 +19935,12 @@
           },
           "to": {
             "$ref": "#/components/schemas/Automation.Target"
+          },
+          "skills": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            }
           }
         },
         "required": ["type", "prompt"],

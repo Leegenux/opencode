@@ -80,6 +80,7 @@ const memory = () => {
         return info
       }),
     list: (input) => Effect.sync(() => [...rows.values()].filter((info) => info.projectID === input?.projectID)),
+    skillReferences: () => Effect.succeed([]),
     get: (id, options) =>
       find(id).pipe(
         Effect.filterOrFail(
