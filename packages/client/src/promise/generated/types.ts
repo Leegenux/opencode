@@ -1484,7 +1484,7 @@ export type ModelVariant = {
 
 export type PermissionRuleset = Array<PermissionRule>
 
-export type AutomationActionPrompt = { type: "prompt"; prompt: string; to: AutomationTarget }
+export type AutomationActionPrompt = { type: "prompt"; prompt: string; to: AutomationTarget; skills?: Array<string> }
 
 export type UsageLimitsBudget = {
   id: string
@@ -5513,6 +5513,7 @@ export type ExperimentalAutomationCreateInput = {
         readonly to?:
           | { readonly session: string; readonly subagent?: never; readonly model?: never }
           | { readonly subagent: string; readonly session?: never; readonly model?: string }
+        readonly skills?: ReadonlyArray<string>
       }
     | { readonly type: "code"; readonly code: string; readonly args?: JsonValue }
     | { readonly type: "shell"; readonly command: string }
