@@ -10,7 +10,7 @@ const path = process.env.HERMES_E2E_NATIVE_IDLE_CLOCK
 if (!path) throw new Error("The private idle fixture requires a clock file")
 const port = Number(process.argv[process.argv.indexOf("--port") + 1])
 await Effect.runPromise(
-  ServerProcess.start({
+  ServerProcess.start<never, never>({
     app: { name: "OpenCode private idle fixture", version: manifest.version, channel: "latest" },
     hostname: "127.0.0.1",
     port,
