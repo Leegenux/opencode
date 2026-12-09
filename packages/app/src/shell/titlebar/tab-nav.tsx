@@ -513,7 +513,7 @@ export function TabNavItem(
           // In press-to-navigate strips, click only handles keyboard activation.
           if (event.detail > 0 && !props.navigateOnClick) return
 
-          if (editing()) return
+          if (editing() || (props.navigateOnClick && selectTabMenuOpen(renameState()))) return
 
           if (props.suppressNavigation) return
           props.onNavigate()
@@ -853,7 +853,7 @@ export function DraftTabItem(
             // In press-to-navigate strips, click only handles keyboard activation.
             if (event.detail > 0 && !props.navigateOnClick) return
 
-            if (props.suppressNavigation) return
+            if (props.suppressNavigation || (props.navigateOnClick && menu.open)) return
             props.onNavigate()
           }}
           class="flex h-full min-w-0 flex-1 flex-row items-center gap-1.5 text-[13px] font-medium text-v2-text-text-faint group-data-[active='true']:text-v2-text-text-base [-webkit-user-drag:none]"

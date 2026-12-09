@@ -30,7 +30,7 @@ import { createTabComposerState } from "@/composer/persistence"
 import { base64Encode } from "@opencode/util/encode"
 import { showToast } from "@/shell/notifications/toast"
 import { adjacentTabKey, mergeVisibleTabOrder } from "./tab-order"
-import { mouseReleasedDuringTabDrag, tabDragActivationDistance } from "./tab-drag-input"
+import { mouseReleasedDuringTabDrag, tabDragActivationDistance, TouchTabDrag } from "./tab-drag-input"
 import { Button } from "@opencode/ui/button"
 import { useDialog } from "@opencode/ui/context/dialog"
 import { Dialog, DialogFooter, DialogHeader, DialogTitleGroup } from "@opencode/ui/dialog"
@@ -1032,10 +1032,8 @@ export function TitlebarTabStrip(props: {
             sensors={[
               PointerSensor.configure({
                 activationConstraints: (event) => {
-                  // Use dnd-kit's touch defaults so an early swipe goes to the native scroller.
-                  if (props.mobileDrawer && event.pointerType === "touch") {
-                    return [new PointerActivationConstraints.Delay({ value: 250, tolerance: 5 })]
-                  }
+                  // A stationary hold still belongs to the menu. Sorting begins when the finger moves.
+                  if (props.mobileDrawer && event.pointerType === "touch") return [new TouchTabDrag()]
 
                   return [new PointerActivationConstraints.Distance({ value: tabDragActivationDistance(event.pointerType) })]
                 },
@@ -1058,7 +1056,17 @@ export function TitlebarTabStrip(props: {
             onBeforeDragStart={(event) => {
               const pointer = event.operation.activatorEvent
 
-              if (pointer instanceof PointerEvent && mouseReleasedDuringTabDrag(pointer)) event.preventDefault()
+              if (!(pointer instanceof PointerEvent)) return
+
+              if (mouseReleasedDuringTabDrag(pointer)) event.preventDefault()
+
+              if (props.mobileDrawer && pointer.pointerType === "touch") {
+                const menuOpen = event.operation.source?.element?.querySelector(
+                  '[data-titlebar-tab-link][aria-expanded="true"]',
+                )
+
+                if (menuOpen) event.preventDefault()
+              }
             }}
             onDragStart={(event) => {
               const source = event.operation.source
