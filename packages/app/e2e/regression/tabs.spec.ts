@@ -938,8 +938,10 @@ test.describe("touch gestures in the mobile tab drawer", () => {
     const source = drawer.locator(`a[href="${sessionHref(c.id)}"]`)
     const target = drawer.locator(`a[href="${sessionHref(a.id)}"]`)
     await expect(titles).toHaveText([a.title, b.title, c.title, ...rest.map((session) => session.title)])
+    await expect(drawer).not.toHaveAttribute("data-transitioning", /.*/)
+    // A trial click can scroll the drawer and clip the drop target before measuring it.
     await expect(source).toBeInViewport({ ratio: 1 })
-    await source.click({ trial: true })
+    await expect(target).toBeInViewport({ ratio: 1 })
     const start = await source.boundingBox()
     const end = await target.boundingBox()
 
