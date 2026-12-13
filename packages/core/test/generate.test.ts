@@ -249,6 +249,7 @@ testEffect(Layer.empty).effect("attributes each stateless completion without cre
                 object: "chat.completion.chunk",
                 created: 1,
                 model: "gemini",
+                usage: { prompt_tokens: 23, completion_tokens: 4, total_tokens: 27, prompt_tokens_details: { cached_tokens: 8 } },
                 choices: [{ index: 0, delta: { content: "OK" }, finish_reason: "stop" }],
               })}\n\ndata: [DONE]\n\n`,
               { headers: { "content-type": "text/event-stream" } },
@@ -260,14 +261,16 @@ testEffect(Layer.empty).effect("attributes each stateless completion without cre
     const native = AI.layer.pipe(Layer.provide(http))
     yield* Effect.gen(function* () {
       const generate = yield* Generate.Service
-      for (let index = 0; index < 2; index++) {
-        expect(
-          yield* generate.text({
-            prompt: "Return exactly OK",
-            model: Ref.make({ providerID: selected.providerID, id: selected.id }),
-          }),
-        ).toBe("OK")
+      const input = {
+        prompt: "Return exactly OK",
+        model: Ref.make({ providerID: selected.providerID, id: selected.id }),
       }
+      expect(yield* generate.text(input)).toBe("OK")
+      expect(generate.textWithUsage).toBeFunction()
+      expect(yield* generate.textWithUsage!(input)).toMatchObject({
+        text: "OK",
+        usage: { inputTokens: 23, outputTokens: 4, cacheRead: 8 },
+      })
     }).pipe(
       Effect.provide(
         Generate.layer.pipe(Layer.provide(Layer.mergeAll(App.layer(), resolver, native, models, aiHttp(http)))),

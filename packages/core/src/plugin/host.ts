@@ -79,7 +79,7 @@ export const makeFactory = Effect.fn("PluginHost.makeFactory")(function* (plugin
   const vcs = yield* Vcs.Service
   const websearch = yield* WebSearch.Service
   const generate = yield* Generate.Service
-  const generateText = (input: Generate.TextInput) => generate.text(input).pipe(Effect.map((text) => ({ text })))
+  const generateText = generate.textWithUsage ?? ((input: Generate.TextInput) => generate.text(input).pipe(Effect.map((text) => ({ text }))))
   const permission = yield* Permission.Service
   const hooks = yield* PluginHooks.Service
   const pushList = yield* PushList.Service
