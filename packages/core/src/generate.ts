@@ -37,6 +37,16 @@ export interface TextInput {
   readonly model?: Model.Ref
 }
 
+export interface TextResult {
+  readonly text: string
+  readonly usage?: {
+    readonly inputTokens?: number
+    readonly outputTokens?: number
+    readonly cacheRead?: number
+    readonly cacheWrite?: number
+  }
+}
+
 export interface VideoInput {
   readonly model: Model.Ref
   readonly prompt: string
@@ -136,6 +146,7 @@ export type Error =
 
 export interface Interface {
   readonly text: (input: TextInput) => Effect.Effect<string, Error>
+  readonly textWithUsage?: (input: TextInput) => Effect.Effect<TextResult, Error>
   readonly image: (input: ImageRequest) => Effect.Effect<ImageResult, Error>
   readonly decisions: (input: DecisionRequest) => Effect.Effect<DecisionResult, Error>
   readonly transcription: (input: TranscriptionRequest) => Effect.Effect<TranscriptionResult, Error>
@@ -185,7 +196,16 @@ export const layer = Layer.effect(
           ModelRetry.retryOneShot,
           Effect.mapError((error) => providerError(resolved.ref, error)),
         )
-      return Message.text(response.message)
+      const usage = response.usage
+      return {
+        text: Message.text(response.message),
+        usage: usage && {
+          inputTokens: usage.inputTokens,
+          outputTokens: usage.outputTokens,
+          cacheRead: usage.cacheReadInputTokens,
+          cacheWrite: usage.cacheWriteInputTokens,
+        },
+      }
     })
 
     // A ref no model of this type has: another type's model (422) or no model at all (404).
@@ -413,7 +433,8 @@ export const layer = Layer.effect(
       )
 
     return Service.of({
-      text: (input) => credentials(runText(input)),
+      text: (input) => credentials(runText(input)).pipe(Effect.map((result) => result.text)),
+      textWithUsage: (input) => credentials(runText(input)),
       image: (input) => credentials(image(input)),
       decisions: (input) => credentials(decisions(input)),
       transcription: (input) => credentials(transcription(input)),
