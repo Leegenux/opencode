@@ -390,6 +390,26 @@ describe.concurrent("Worktree", () => {
     }),
   )
 
+  it.live("Git discovery does not list the parent checkout for a nested bare repository", () =>
+    Effect.gen(function* () {
+      const git = yield* WorktreeGit.make
+      const { sourceDirectory } = yield* setup()
+      const nested = abs(path.join(sourceDirectory, "nested.git"))
+      yield* Effect.promise(() => $`git init --bare ${nested}`.quiet())
+      expect(yield* git.list(nested)).toEqual([])
+      expect(yield* git.list(sourceDirectory)).toEqual([{ directory: sourceDirectory, type: "root" }])
+    }),
+  )
+
+  it.live("Git discovery rejects a missing directory inside a checkout", () =>
+    Effect.gen(function* () {
+      const git = yield* WorktreeGit.make
+      const { sourceDirectory } = yield* setup()
+      const missing = abs(path.join(sourceDirectory, "missing"))
+      expect(yield* git.list(missing).pipe(Effect.flip)).toBeInstanceOf(WorktreeDirectory.DirectoryUnavailableError)
+    }),
+  )
+
   it.live("Git discovery reports missing directories and broken checkout metadata", () =>
     Effect.gen(function* () {
       const git = yield* WorktreeGit.make
