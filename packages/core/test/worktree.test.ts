@@ -379,6 +379,28 @@ describe.concurrent("Worktree", () => {
     }),
   )
 
+  it.live("Git discovery returns no entries for ordinary directories and bare repositories", () =>
+    Effect.gen(function* () {
+      const git = yield* WorktreeGit.make
+      const root = yield* tmpdirScoped()
+      const directory = abs(root.path)
+      expect(yield* git.list(directory)).toEqual([])
+      yield* Effect.promise(() => $`git init --bare`.cwd(directory).quiet())
+      expect(yield* git.list(directory)).toEqual([])
+    }),
+  )
+
+  it.live("Git discovery reports missing directories and broken checkout metadata", () =>
+    Effect.gen(function* () {
+      const git = yield* WorktreeGit.make
+      const root = yield* tmpdirScoped()
+      const missing = abs(path.join(root.path, "missing"))
+      expect(yield* git.list(missing).pipe(Effect.flip)).toBeInstanceOf(WorktreeDirectory.DirectoryUnavailableError)
+      yield* Effect.promise(() => fs.writeFile(path.join(root.path, ".git"), "gitdir: missing\n"))
+      expect(yield* git.list(abs(root.path)).pipe(Effect.flip)).toBeInstanceOf(WorktreeDirectory.DirectoryUnavailableError)
+    }),
+  )
+
   it.live("rejects a missing source directory", () =>
     Effect.gen(function* () {
       const input = yield* setup()
