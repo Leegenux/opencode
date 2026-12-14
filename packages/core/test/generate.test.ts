@@ -31,6 +31,7 @@ const selected = Info.make({
 const runtime = languageModel({
   id: "gemini",
   provider: "test-provider",
+  capabilities: { cache: { affinity: true } },
   api: ChatCompletions.with({ baseURL: "https://api.openai.com/v1" }),
 })
 const reference = Ref.make({ providerID: selected.providerID, id: selected.id })
@@ -225,6 +226,7 @@ resolverIt.effect("resolves dynamic models with their catalog metadata", () =>
 testEffect(Layer.empty).effect("attributes each stateless completion without creating a stored session", () =>
   Effect.gen(function* () {
     const sessions: string[] = []
+    const keys: Array<string | undefined> = []
     const http = Layer.succeed(
       HttpClient.HttpClient,
       HttpClient.make((request) =>
@@ -241,6 +243,8 @@ testEffect(Layer.empty).effect("attributes each stateless completion without cre
               ),
             )
           sessions.push(session)
+          const body = request.body._tag === "Uint8Array" ? new TextDecoder().decode(request.body.body) : ""
+          keys.push(JSON.parse(body).prompt_cache_key)
           return HttpClientResponse.fromWeb(
             request,
             new Response(
@@ -267,7 +271,7 @@ testEffect(Layer.empty).effect("attributes each stateless completion without cre
       }
       expect(yield* generate.text(input)).toBe("OK")
       expect(generate.textWithUsage).toBeFunction()
-      expect(yield* generate.textWithUsage!(input)).toMatchObject({
+      expect(yield* generate.textWithUsage!({ ...input, promptCacheKey: "review-fixture" })).toMatchObject({
         text: "OK",
         usage: { inputTokens: 23, outputTokens: 4, cacheRead: 8 },
       })
@@ -279,6 +283,7 @@ testEffect(Layer.empty).effect("attributes each stateless completion without cre
     expect(sessions).toHaveLength(2)
     expect(sessions[0]).toStartWith("ses_")
     expect(sessions[1]).not.toBe(sessions[0])
+    expect(keys).toEqual([undefined, "review-fixture"])
   }),
 )
 

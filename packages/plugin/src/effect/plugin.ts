@@ -40,7 +40,12 @@ export interface Context {
      * Stateless generation with a model and a prompt: no session, history or tools. Video jobs and streamed speech are
      * server-only for now.
      */
-    readonly generate: Omit<ExperimentalGenerateApi<unknown>, "video" | "speech">
+    readonly generate: Omit<ExperimentalGenerateApi<unknown>, "video" | "speech"> & {
+      /** Provide an opaque cache key for repeated stateless prompts on supporting models. */
+      readonly textWithCacheKey?: (
+        input: Parameters<ExperimentalGenerateApi<unknown>["text"]>[0] & { readonly promptCacheKey: string },
+      ) => ReturnType<ExperimentalGenerateApi<unknown>["text"]>
+    }
     readonly artifact: ExperimentalArtifactDomain
     /** Create, list and delete automations. Creation fails while automations are off where they would run. */
     readonly automation: Pick<ExperimentalApi<unknown>["automation"], "create" | "list" | "delete">
