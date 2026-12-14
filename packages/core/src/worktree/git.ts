@@ -1,5 +1,6 @@
 export * as WorktreeGit from "./git.js"
 
+import path from "node:path"
 import { Effect } from "effect"
 import { Worktree } from "@opencode/schema/worktree"
 import { FSUtil } from "@opencode/util/fs-util"
@@ -25,12 +26,21 @@ export const make = Effect.gen(function* () {
       yield* git.worktree.remove({ repository, directory: input.directory, force: input.force })
     }),
     list: Effect.fn("Worktree.Git.list")(function* (directory) {
+      if (!(yield* fs.isDir(directory))) return yield* new DirectoryUnavailableError({ directory })
       const repository = yield* git.repo.discover(directory)
       if (!repository) {
         // Every strategy probes each root. Keep reporting checkout metadata that Git could not resolve.
-        if (!(yield* fs.isDir(directory))) return yield* new DirectoryUnavailableError({ directory })
         const markers = yield* fs.up({ targets: [".git"], start: directory, mode: "first" })
         if (markers.length) return yield* new DirectoryUnavailableError({ directory })
+        return []
+      }
+      // Discovery follows ancestor .git entries past a nested bare repository.
+      if (
+        repository.worktree !== directory &&
+        (yield* fs.isFile(path.join(directory, "HEAD"))) &&
+        (yield* fs.isDir(path.join(directory, "objects"))) &&
+        (yield* fs.isDir(path.join(directory, "refs")))
+      ) {
         return []
       }
       const entries = yield* git.worktree.list(repository)
