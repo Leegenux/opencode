@@ -41,6 +41,7 @@ import { ModelRetry } from "./model-retry.js"
 export interface TextInput {
   readonly prompt: string
   readonly model?: Model.Ref
+  readonly promptCacheKey?: string
 }
 
 export interface TextResult {
@@ -254,6 +255,7 @@ export const layer = Layer.effect(
           ai.request({
             model: resolved.model,
             prompt: input.prompt,
+            affinity: input.promptCacheKey,
             // Gateways require session attribution even for a stateless call; no Session is stored.
             http: { headers: { "x-opencode-session": SessionID.create() }, fetch: resolved.fetch },
           }),
