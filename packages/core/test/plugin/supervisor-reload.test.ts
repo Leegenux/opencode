@@ -125,6 +125,58 @@ const failed = (plugins: Plugin.Interface) =>
   )
 
 describe("PluginSupervisor reload", () => {
+  for (const mode of ["alone", "installed", "disabled", "unrelated"] as const) {
+    it.live(`resolves a dot plugin beside its config (${mode})`, () =>
+      Effect.gen(function* () {
+        const directory = yield* tmpdirScoped()
+        const root = path.join(directory.path, "project")
+        const installed = path.join(directory.path, "installed")
+        const log = path.join(directory.path, "events")
+        const write = async (dir: string, name: string, label: string) => {
+          await Bun.write(path.join(dir, "package.json"), JSON.stringify({ name, exports: { ".": "./dist/index.js" } }))
+          await Bun.write(
+            path.join(dir, "dist/index.js"),
+            `import { appendFileSync } from "node:fs"
+             const record = event => appendFileSync(${JSON.stringify(log)}, "${label}:" + event + "\\n")
+             record("import")
+             export default { id: "${name}", async setup() { record("setup") } }`,
+          )
+        }
+        yield* Effect.promise(async () => {
+          await fs.mkdir(path.join(root, "nested"), { recursive: true })
+          await Bun.write(log, "")
+          await write(root, "fixture-dot", "project")
+          if (mode !== "alone") {
+            await write(installed, mode === "unrelated" ? "another" : "fixture-dot", "installed")
+            const plugins = mode === "disabled" ? [installed, "-fixture-dot"] : [installed]
+            await Bun.write(path.join(directory.path, "opencode.json"), JSON.stringify({ plugins }))
+          }
+          await Bun.write(path.join(root, "opencode.json"), JSON.stringify({ plugins: ["."] }))
+        })
+        const locations = yield* LocationServiceMap.Service
+        const inventory = yield* Effect.gen(function* () {
+          const plugins = yield* Plugin.Service
+          yield* plugins.awaitActivation
+          return yield* plugins.list()
+        }).pipe(
+          Effect.scoped,
+          Effect.provide(locations.get(Location.Ref.make({ directory: AbsolutePath.make(path.join(root, "nested")) }))),
+        )
+        const events = yield* Effect.promise(() => fs.readFile(log, "utf8"))
+        const project = mode === "alone" || mode === "unrelated"
+        expect(events.trim().split("\n").filter(Boolean).sort()).toEqual([
+          ...(mode === "alone" ? [] : ["installed:import"]),
+          ...(mode === "installed" || mode === "unrelated" ? ["installed:setup"] : []),
+          ...(project ? ["project:import", "project:setup"] : []),
+        ])
+        expect(inventory.filter((item) => item.state.status === "failed")).toEqual([])
+        expect(inventory.filter((item) => item.id === "fixture-dot").map((item) => item.source)).toEqual(
+          mode === "disabled" ? [] : [{ type: "local", path: project ? root : installed }],
+        )
+      }),
+    )
+  }
+
   ;(
     [
       { name: "on a helper-only save", helper: "nested/helper.ts", touchEntry: false },

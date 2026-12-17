@@ -21,6 +21,7 @@ export type Operation =
       readonly target: string
       readonly options: Record<string, unknown>
       readonly mtime?: number
+      readonly selfName?: string
     }
   | {
       readonly type: "remove"
@@ -144,6 +145,7 @@ const scan = Effect.fn("ConfigPluginSource.scan")(function* (
       (entry.info.plugins ?? []).map(parse).map((operation) => {
         if (operation.type === "remove") return operation
         const directory = entry.path ? path.dirname(entry.path) : location.directory
+        if (operation.target === ".") return { ...operation, target: path.resolve(directory), self: true }
         const target = operation.target.startsWith("file://")
           ? fileURLToPath(operation.target)
           : operation.target.startsWith("./") || operation.target.startsWith("../")
@@ -158,6 +160,12 @@ const scan = Effect.fn("ConfigPluginSource.scan")(function* (
       if (yield* fs.isFile(operation.target)) {
         yield* Effect.logWarning("configured plugin path must be a directory", { target: operation.target })
         return Option.none<Operation>()
+      }
+      if ("self" in operation) {
+        const { type, target, options } = operation
+        const manifest = yield* fs.readJson(path.join(target, "package.json")).pipe(Effect.orElseSucceed(() => null))
+        const name = manifest && typeof manifest === "object" && "name" in manifest ? manifest.name : undefined
+        return Option.some<Operation>({ type, target, options, selfName: typeof name === "string" ? name : undefined })
       }
       return Option.some<Operation>(operation)
     }),
