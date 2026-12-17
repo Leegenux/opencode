@@ -51,6 +51,10 @@ const resolve = Effect.fn("PluginSupervisor.resolve")(function* (
       continue
     }
 
+    // A project pointing at itself with "." can also have its plugin installed globally.
+    // Keep the existing source, options and enablement without executing a second module.
+    if (operation.selfName && [...packages.values()].some((plugin) => plugin.id === operation.selfName)) continue
+
     const plugin = yield* modules.load(operation, { install }).pipe(
       Effect.catchCause((cause) => {
         const ref = `err_${crypto.randomUUID().slice(0, 8)}`
