@@ -1474,6 +1474,7 @@ declare module "opencode:plugin" {
       codemode_vm?: boolean
       session_tools?: boolean
       all_flags?: boolean
+      natural_goals?: boolean
       todo?: boolean
       media_blob?: boolean
       session_asset?: boolean
@@ -3936,6 +3937,7 @@ declare module "opencode:plugin" {
     }
     text: string
     description?: string
+    deferUntilUser?: true
     type: "synthetic"
   }
 
@@ -4221,6 +4223,7 @@ declare module "opencode:plugin" {
 
   export type SessionSynthetic = _Event2<"session.synthetic", {
     sessionID: SessionID
+    historyID?: SessionMessageID
     text: string
     description?: string
     metadata?: Record<string, unknown>

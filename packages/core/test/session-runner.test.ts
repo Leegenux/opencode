@@ -241,7 +241,7 @@ test("does not apply an ineligible tier without base pricing", () => {
 
 const resolvesModel: Effect.Effect<void, SessionRunnerModel.Error> = Effect.void
 
-const makeRunnerState = (nativeExecution: boolean) => {
+const makeRunnerState = (nativeExecution: boolean, compaction?: SessionRunnerModel.Resolved["compaction"]) => {
   let toolBarrier: ToolBarrier | undefined
   const releaseTools = (barrier: ToolBarrier) =>
     Effect.sync(() => {

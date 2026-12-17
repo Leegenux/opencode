@@ -1244,6 +1244,8 @@ pub struct SessionMessageSynthetic {
     pub text: String,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub description: Option<String>,
+    #[serde(rename = "deferUntilUser", default, skip_serializing_if = "Option::is_none")]
+    pub defer_until_user: Option<bool>,
     pub r#type: tag::Synthetic,
 }
 
@@ -4158,6 +4160,8 @@ pub struct SessionInstructionsUpdated {
 pub struct SessionSyntheticData {
     #[serde(rename = "sessionID")]
     pub session_id: SessionID,
+    #[serde(rename = "historyID", default, skip_serializing_if = "Option::is_none")]
+    pub history_id: Option<SessionMessageID>,
     pub text: String,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub description: Option<String>,
@@ -12121,6 +12125,8 @@ pub struct AutomationPromptActionInput {
     /// Where the prompt goes: { session: "ses_..." }, or { subagent: "<agent>", model?: "providerID/modelID" | "providerID/modelID#variant" } to start a new child of the creating Session each run (model overrides the agent's and creating Session's). Defaults to the creating Session.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub to: Option<AutomationTarget>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub skills: Option<Vec<String>>,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, Default)]
@@ -12197,6 +12203,8 @@ pub struct AutomationActionPrompt {
     pub r#type: tag::Prompt,
     pub prompt: String,
     pub to: AutomationTarget,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub skills: Option<Vec<String>>,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, Default)]
@@ -14939,6 +14947,8 @@ pub struct ConfigEntryDocumentInfoExperimental {
     pub session_tools: Option<bool>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub all_flags: Option<bool>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub natural_goals: Option<bool>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub todo: Option<bool>,
     #[serde(default, skip_serializing_if = "Option::is_none")]

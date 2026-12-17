@@ -5558,6 +5558,7 @@ export type ExperimentalAutomationUpdateInput = {
             readonly to?:
               | { readonly session: string; readonly subagent?: never; readonly model?: never }
               | { readonly subagent: string; readonly session?: never; readonly model?: string }
+            readonly skills?: ReadonlyArray<string>
           }
         | { readonly type: "code"; readonly code: string; readonly args?: JsonValue }
         | { readonly type: "shell"; readonly command: string }
