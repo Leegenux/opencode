@@ -1,0 +1,5 @@
+id = "hermes-rune"
+name = "Hermes Memory"
+version = "1.0.0"
+contract = "1.21"
+description = "Open the local Hermes Memory panel and show review notifications."
