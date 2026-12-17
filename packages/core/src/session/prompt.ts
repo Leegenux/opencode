@@ -59,11 +59,17 @@ export const prepare = Effect.fn("SessionPrompt.prepare")(function* (request: {
   // Read only the original input. Plugins and caller metadata cannot authorize a goal.
   const metadata = event.metadata
   if (metadata) delete metadata[GoalIntent.key]
-  const goal = intent && (intent.type === "stop" || (yield* Flag.enabled("natural_goals"))) ? intent : undefined
+  const goal =
+    intent && (intent.type === "stop" || intent.type === "resume" || (yield* Flag.enabled("natural_goals")))
+      ? intent
+      : undefined
   const prompt = yield* materialize(event.prompt, { stage: true })
   return {
     type: "user",
-    payload: SessionInbox.UserPayload.make({ ...prompt, metadata: goal ? { ...metadata, [GoalIntent.key]: goal } : metadata }),
+    payload: SessionInbox.UserPayload.make({
+      ...prompt,
+      metadata: goal ? { ...metadata, [GoalIntent.key]: goal } : metadata,
+    }),
     delivery: event.delivery,
   } satisfies SessionInbox.Item
 })
