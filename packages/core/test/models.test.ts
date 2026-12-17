@@ -169,6 +169,7 @@ interface MockState {
   body: string
   status: number
   etag?: string
+  latency?: number
   calls: Array<{ url: string; userAgent: string | null; ifNoneMatch?: string }>
 }
 
@@ -187,6 +188,7 @@ const makeMockClient = (state: Ref.Ref<MockState>) =>
         ],
       }))
       const s = yield* Ref.get(state)
+      if (s.latency) yield* Effect.sleep(s.latency)
       return HttpClientResponse.fromWeb(
         request,
         new Response(s.status === 304 ? null : s.body, {
@@ -1897,6 +1899,52 @@ describe("ModelsDev Service", () => {
       // retryTransient retries 5xx, so calls may be > 1.
       const final = yield* Ref.get(state)
       expect(final.calls.length).toBeGreaterThanOrEqual(1)
+    }),
+  )
+
+  it.effect("slow conditional refresh accepts a new catalog while forced fetches keep their short deadline", () =>
+    Effect.gen(function* () {
+      const state = yield* Ref.make<MockState>({ ...initialState, body: JSON.stringify(fixture), etag: 'W/"v1"' })
+      yield* Effect.gen(function* () {
+        const svc = yield* ModelsDev.Service
+        yield* svc.refresh(true)
+        expect(yield* svc.get()).toEqual(fixtureSnapshot)
+        yield* TestClock.adjust("6 minutes")
+        yield* Ref.update(state, (s) => ({ ...s, body: JSON.stringify(fixture2), etag: 'W/"v2"', latency: 15_000 }))
+        const forced = yield* svc.refresh(true).pipe(Effect.forkChild({ startImmediately: true }))
+        yield* TestClock.adjust("16 seconds")
+        yield* Fiber.join(forced)
+        expect(yield* svc.get()).toEqual(fixtureSnapshot)
+        const poll = yield* svc.refresh(false).pipe(Effect.forkChild({ startImmediately: true }))
+        yield* TestClock.adjust("11 seconds")
+        expect(yield* svc.get()).toEqual(fixtureSnapshot)
+        yield* TestClock.adjust("5 seconds")
+        yield* Fiber.join(poll)
+        expect((yield* Ref.get(state)).calls.at(-1)?.ifNoneMatch).toBe('W/"v1"')
+        expect(yield* svc.get()).toEqual(fixture2Snapshot)
+      }).pipe(Effect.provide(buildLayer(state, makeCache())))
+    }),
+  )
+
+  it.effect("a forced refresh takes priority over a slow conditional poll", () =>
+    Effect.gen(function* () {
+      const state = yield* Ref.make<MockState>({ ...initialState, body: JSON.stringify(fixture), etag: 'W/"v1"' })
+      yield* Effect.gen(function* () {
+        const svc = yield* ModelsDev.Service
+        yield* svc.refresh(true)
+        yield* TestClock.adjust("6 minutes")
+        yield* Ref.update(state, (s) => ({ ...s, latency: 20_000 }))
+        const poll = yield* svc.refresh().pipe(Effect.forkChild({ startImmediately: true }))
+        yield* TestClock.adjust("1 second")
+        expect((yield* Ref.get(state)).calls.at(-1)?.ifNoneMatch).toBe('W/"v1"')
+        yield* Ref.update(state, (s) => ({ ...s, latency: 0, body: JSON.stringify(fixture2), etag: 'W/"v2"' }))
+        const forced = yield* svc.refresh(true).pipe(Effect.forkChild({ startImmediately: true }))
+        yield* TestClock.adjust("1 second")
+        expect((yield* Ref.get(state)).calls.at(-1)?.ifNoneMatch).toBeUndefined()
+        yield* Fiber.join(forced)
+        yield* Fiber.join(poll)
+        expect(yield* svc.get()).toEqual(fixture2Snapshot)
+      }).pipe(Effect.provide(buildLayer(state, makeCache())))
     }),
   )
 
