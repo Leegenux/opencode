@@ -716,6 +716,11 @@ describe("experimental.artifacts service and tools", () => {
       const elsewhere = yield* Effect.promise(() => fs.realpath(outside))
       const asserted: Permission.AssertInput[] = []
       const site = path.join(dir, "site")
+      // Directory junctions exercise the same traversal checks without Windows symlink privileges.
+      const link = (file: string) =>
+        process.platform === "win32"
+          ? fs.symlink(path.join(dir, "keys"), file, "junction")
+          : fs.symlink(path.join(dir, "secret.txt"), file)
       yield* Effect.promise(async () => {
         await fs.mkdir(path.join(site, "node_modules/lib"), { recursive: true })
         await fs.mkdir(path.join(site, "sub"), { recursive: true })
@@ -733,10 +738,14 @@ describe("experimental.artifacts service and tools", () => {
         await fs.writeFile(path.join(dir, "app/artifact.json"), JSON.stringify({ assets: "dist" }))
         await fs.writeFile(path.join(dir, "app/dist/index.html"), "<h1>App</h1>")
         await fs.writeFile(path.join(dir, "app/src/main.ts"), "")
-        await fs.symlink(path.join(dir, "secret.txt"), path.join(dir, "app/src/secret.txt"))
+        await link(path.join(dir, "app/src/secret.txt"))
         await fs.mkdir(path.join(elsewhere, "site"))
         await fs.writeFile(path.join(elsewhere, "site/index.html"), "<h1>Elsewhere</h1>")
-        await fs.symlink(path.join(elsewhere, "site"), path.join(dir, "linked"))
+        await fs.symlink(
+          path.join(elsewhere, "site"),
+          path.join(dir, "linked"),
+          process.platform === "win32" ? "junction" : "dir",
+        )
       })
       yield* Effect.gen(function* () {
         const artifacts = yield* Artifact.Service
@@ -774,12 +783,12 @@ describe("experimental.artifacts service and tools", () => {
             files: { "index.html": "" },
           }),
         ).toContain("Pass either files or directory")
-        yield* Effect.promise(() => fs.symlink(path.join(dir, "secret.txt"), path.join(site, "link.txt")))
+        yield* Effect.promise(() => link(path.join(site, "link.txt")))
         expect(
           yield* failCodeMode(registry, session.id, "artifact_create", { title: "Link", directory: "site" }),
         ).toContain("Can't publish link.txt: symlinks and special files aren't published")
         yield* Effect.promise(async () => {
-          await fs.rm(path.join(site, "link.txt"))
+          await fs.rm(path.join(site, "link.txt"), { recursive: true })
           await fs.writeFile(path.join(site, "big.bin"), new Uint8Array(25 * 1024 * 1024 + 1))
         })
         expect(

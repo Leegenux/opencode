@@ -54,7 +54,9 @@ describe("terminal errors", () => {
     } as const
     const parts = convert(failed)
     if (parts[0]?.type !== "error") throw new Error("Expected a limit error")
-    expect(String(parts[0].error)).toContain(new Date(info.rate_limit_info.resetsAt * 1000).toLocaleTimeString())
+    expect(String(parts[0].error)).toContain(
+      new Date(info.rate_limit_info.resetsAt * 1000).toLocaleString(undefined, { timeZoneName: "short" }),
+    )
     for (const status of ["allowed", "allowed_warning", "rejected"] as const) {
       const successful = ConvertClaudeStream.make([])
       successful({ ...info, rate_limit_info: { ...info.rate_limit_info, status, overageStatus: "allowed" } } as const)
