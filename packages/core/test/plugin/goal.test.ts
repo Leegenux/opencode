@@ -1482,6 +1482,88 @@ describe("goal plugin", () => {
     }),
   )
 
+  it.live("keeps user messages in order across worker compaction without accepting a reviewer's pause", () =>
+    Effect.gen(function* () {
+      const session = yield* project()
+      const sessions = yield* Session.Service
+      const llm = yield* TestLLM.Test
+      yield* llm.push(
+        TestLLM.text("Checking. ".repeat(4000), "work"),
+        overflow(),
+        TestLLM.text("## Objective\n- Make CI green", "summary"),
+      )
+      yield* serve(reviewer('{"verdict":"paused","reason":"Stop requested."}').respond)
+      const gate = yield* llm.gate()
+      yield* sessions.command({ sessionID: session.id, command: "goal", text: "Make CI green" })
+      yield* gate.started
+      yield* sessions.prompt({ sessionID: session.id, text: "Did you stop?" })
+      yield* sessions.prompt({ sessionID: session.id, text: "What changed?" })
+      yield* gate.release
+      yield* sessions.wait(session.id)
+
+      const context = yield* sessions.context(session.id)
+      expect(context[0]).toMatchObject({ type: "compaction", reason: "auto", status: "completed" })
+      expect(context.some((message) => message.type === "user" && message.text === "Did you stop?")).toBe(false)
+      const review = (yield* llm.requests()).find(isReview)
+      expect(JSON.stringify(review?.messages.at(-1))).toMatch(/Did you stop\?.*What changed\?/)
+      expect(yield* goal(session.id)).toMatchObject({ status: "complete" })
+    }),
+  )
+
+  it.live("shows a later reversal and leaves both messages behind on continuation", () =>
+    Effect.gen(function* () {
+      const session = yield* project()
+      const sessions = yield* Session.Service
+      const llm = yield* TestLLM.Test
+      yield* serve(
+        reviewer(
+          '{"verdict":"continue","reason":"Five files remain."}',
+          '{"verdict":"done","reason":"All files counted."}',
+        ).respond,
+      )
+      const gate = yield* llm.gate()
+      yield* sessions.command({ sessionID: session.id, command: "goal", text: "Count six files" })
+      yield* gate.started
+      yield* sessions.prompt({ sessionID: session.id, text: "stop" })
+      yield* Effect.forEach(
+        Array.from({ length: 21 }),
+        (_, i) => sessions.synthetic({ sessionID: session.id, text: `Job ${i} finished` }),
+        { discard: true },
+      )
+      yield* sessions.prompt({ sessionID: session.id, text: "Actually, keep going" })
+      yield* gate.release
+      yield* sessions.wait(session.id)
+
+      const reviews = (yield* llm.requests()).filter(isReview).map((request) => JSON.stringify(request.messages.at(-1)))
+      expect(reviews).toHaveLength(2)
+      expect(reviews[0]).toMatch(/stop.*Actually, keep going/)
+      expect(reviews[1]).not.toContain("Actually, keep going")
+      expect(yield* goal(session.id)).toMatchObject({ status: "complete", rounds: 1 })
+    }),
+  )
+
+  it.live("keeps user corrections across a reviewer's compaction retry", () =>
+    Effect.gen(function* () {
+      const session = yield* project()
+      const sessions = yield* Session.Service
+      const llm = yield* TestLLM.Test
+      const reviews: string[] = []
+      yield* serve((request) => {
+        if (!isReview(request)) return TestLLM.text("Work is incomplete.", "work")
+        reviews.push(JSON.stringify(request.messages.at(-1)))
+        return reviews.length === 1 ? overflow() : TestLLM.text('{"verdict":"done","reason":"Checked."}', "review")
+      })
+      const gate = yield* llm.gate()
+      yield* sessions.command({ sessionID: session.id, command: "goal", text: "Make CI green" })
+      yield* gate.started
+      yield* sessions.prompt({ sessionID: session.id, text: "Check Windows too." })
+      yield* gate.release
+      yield* sessions.wait(session.id)
+      expect(reviews).toHaveLength(2)
+      for (const review of reviews) expect(review).toContain("Check Windows too.")
+    }),
+  )
+
   it.live("compacts and asks again when the reviewer's request is too large", () =>
     Effect.gen(function* () {
       const session = yield* project()
@@ -1682,9 +1764,7 @@ function withTools(verdicts: ReturnType<typeof reviewer>) {
 }
 
 function overflow() {
-  return TestLLM.failAfter(
-    new AIError({ reason: new AIError.ContextOverflow({ message: "Too long" }) }),
-  )
+  return TestLLM.failAfter(new AIError({ reason: new AIError.ContextOverflow({ message: "Too long" }) }))
 }
 
 function isReview(request: LLMRequest) {

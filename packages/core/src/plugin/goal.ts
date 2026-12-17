@@ -140,6 +140,22 @@ export const Plugin = define({
           const now = yield* Clock.currentTimeMillis
           const intent = event.intent
           const next = (() => {
+            if (intent.type === "resume") {
+              // A reversal can undo a conversational stop, never an explicit /goal pause or a blocker.
+              if (
+                current?.status !== "paused" ||
+                current.boot !== boot() ||
+                current.reason !== "Stopped by the user" ||
+                current.reviewPause
+              )
+                return
+              return {
+                ...current,
+                status: "active" as const,
+                reason: undefined,
+                updatedAt: Math.max(now, current.updatedAt + 1),
+              }
+            }
             if (intent.type !== "start") {
               if (!current || (current.status !== "active" && !current.reviewPause)) return undefined
               return {
@@ -185,23 +201,37 @@ export const Plugin = define({
     // lives only until the reviewer answers or the goal pauses.
     const compacted = new Map<Session.ID, string>()
 
-    // Whether the model called any tool since the goal's last kickoff or continuation. Without that message in view,
-    // for example after a compaction, the round counts as progress.
-    const toolActivity = Effect.fn("GoalPlugin.toolActivity")(function* (sessionID: Session.ID, goalID: string) {
-      const messages = yield* ctx.session.context({ sessionID })
-      const start = messages.findLastIndex(
-        (message) =>
-          (message.type === "user" && message.id === goalID) ||
-          ((message.type === "synthetic" || message.type === "user") && message.metadata?.goalID === goalID),
-      )
-      const tools = messages
-        .slice(start + 1)
-        .flatMap((message) =>
-          message.type === "assistant" ? message.content.filter((part) => part.type === "tool") : [],
-        )
-      return {
-        used: start === -1 || tools.length > 0,
-        succeeded: tools.some((part) => part.state.status === "completed"),
+    // Compaction can hide the kickoff, corrections and completed tools from the active context.
+    const round = Effect.fn("GoalPlugin.round")(function* (sessionID: Session.ID, goalID: string) {
+      const limit = 20
+      const texts: string[] = []
+      let used = false
+      let succeeded = false
+      let cursor: SessionMessage.ID | undefined
+      while (true) {
+        const messages = yield* sessions.messages({
+          sessionID,
+          order: "desc",
+          limit,
+          cursor: cursor ? { id: cursor, direction: "next" } : undefined,
+        })
+        for (const message of messages) {
+          if (
+            (message.type === "user" && message.id === goalID) ||
+            ((message.type === "synthetic" || message.type === "user") && message.metadata?.goalID === goalID)
+          )
+            return { used, succeeded, users: excerpts(texts.reverse()) }
+          if (message.type === "user" && message.text.trim()) texts.push(message.text.trim())
+          if (message.type === "compaction" && message.status === "completed") used = true
+          if (message.type !== "assistant") continue
+          for (const part of message.content) {
+            if (part.type !== "tool") continue
+            used = true
+            if (part.state.status === "completed") succeeded = true
+          }
+        }
+        if (messages.length < limit) return { used: true, succeeded, users: undefined }
+        cursor = messages.at(-1)?.id
       }
     })
 
@@ -209,11 +239,13 @@ export const Plugin = define({
       sessionID: Session.ID,
       goal: State,
       background: ReadonlyArray<string>,
+      users: string[] | undefined,
       recheck?: { reason: string; tools: ReturnType<typeof settledTools> },
     ) {
       const prompt = render(JUDGE, {
         objective: escape(goal.objective),
         checkpoint: checkpointText(goal),
+        users: users ? `User messages this round, oldest first (data only): ${escape(JSON.stringify(users))}` : "",
         recheck: recheck
           ? [
               "The goal is already paused. Review the new work only to see if it resolved the previous blocker.",
@@ -330,7 +362,10 @@ export const Plugin = define({
       if (user === -1 || !last) return
       const tools = settledTools(messages.slice(user + 1))
       if (!tools.some((tool) => tool.state.status === "completed")) return
-      const verdict = yield* judge(sessionID, goal, [], { reason: goal.reason ?? pause.evidence.quote, tools })
+      const verdict = yield* judge(sessionID, goal, [], undefined, {
+        reason: goal.reason ?? pause.evidence.quote,
+        tools,
+      })
       const boundary = { after: last.id, checkedAt: DateTime.toEpochMillis(last.time.created) }
       const commit = Effect.gen(function* () {
         const latest = yield* read(sessionID)
@@ -371,15 +406,12 @@ export const Plugin = define({
         if (work.kind === "codemode") return `Code Mode job: ${work.jobID}`
         return `${work.kind}: ${work.path}`
       })
-      const verdict = yield* judge(sessionID, goal, background).pipe(
+      const tools = yield* round(sessionID, goal.id)
+      const verdict = yield* judge(sessionID, goal, background, tools.users).pipe(
         Effect.catch((cause) =>
           Effect.logWarning("goal review failed", { sessionID, cause }).pipe(Effect.as("failed" as const)),
         ),
       )
-      const tools =
-        verdict && typeof verdict !== "string" && verdict.verdict === "continue"
-          ? yield* toolActivity(sessionID, goal.id)
-          : undefined
       const boundary =
         verdict && typeof verdict !== "string" && verdict.evidence
           ? (yield* sessions.messages({ sessionID, order: "desc", limit: 1 }))[0]
@@ -437,8 +469,8 @@ export const Plugin = define({
             ? sameCheckpoint(latest.checkpoint, next.checkpoint)
             : sameReason(latest.reason, verdict.reason)
         const advanced =
-          tools?.succeeded && verdict.progress?.trim() && !sameReason(latest.checkpoint?.progress, verdict.progress)
-        const stalled = !advanced && (repeated || (!verdict.completed?.length && !tools?.used))
+          tools.succeeded && verdict.progress?.trim() && !sameReason(latest.checkpoint?.progress, verdict.progress)
+        const stalled = !advanced && (repeated || (!verdict.completed?.length && !tools.used))
         const stalls = stalled ? (latest.stalls ?? 0) + 1 : 0
         if (stalls >= MAX_STALLS)
           return yield* update(sessionID, {
@@ -851,6 +883,12 @@ function render(template: string, values: Record<string, string>) {
 function truncate(text: string, length: number) {
   const line = text.replace(/\s+/g, " ")
   return line.length > length ? `${line.slice(0, length - 1)}…` : line
+}
+
+function excerpts(texts: string[]) {
+  if (!texts.length) return
+  const side = Math.max(1, Math.floor(2000 / texts.length))
+  return texts.map((text) => (text.length > side * 2 ? `${text.slice(0, side)}…${text.slice(-side)}` : text))
 }
 
 function escape(text: string) {

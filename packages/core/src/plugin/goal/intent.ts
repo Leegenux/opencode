@@ -6,7 +6,7 @@ export const key = "opencode.goal.intent"
 
 const Intent = Schema.Union([
   Schema.Struct({ type: Schema.Literal("start"), objective: Schema.String, replace: Schema.Boolean }),
-  Schema.Struct({ type: Schema.Literals(["stop", "replace"]) }),
+  Schema.Struct({ type: Schema.Literals(["stop", "replace", "resume"]) }),
 ])
 export type Intent = typeof Intent.Type
 const decode = Schema.decodeUnknownOption(Intent)
@@ -57,6 +57,12 @@ export function unquoted(text: string) {
 /** Only an affirmative instruction in the user's own prose can arm a goal. */
 export function read(text: string): Intent | undefined {
   const objective = text.trim()
+  if (
+    /^(?:actually,?\s+keep going|resume (?:the|this) goal|恢复(?:当前|这个)?目标|继续刚才的任务)[.!。！]*$/i.test(
+      objective,
+    )
+  )
+    return { type: "resume" }
   const prose = unquoted(objective).replace(/^(?:\s*[-*+]\s|\s*\d+[.)、]\s)[^\n]*/gm, " ")
   const clauses = (prose.match(/[^.!?;。！？；\n]+[.!?;。！？；]?/gu) ?? []).filter((clause) => !/[?？]$/.test(clause))
   const first = clauses[0]?.trim() ?? ""
