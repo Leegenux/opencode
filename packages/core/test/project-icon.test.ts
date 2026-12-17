@@ -339,12 +339,16 @@ it.live("Composer rejects asset symlink escaping the bundle and falls back on in
   Effect.gen(function* () {
     const tmp = yield* tmpdirScoped()
     const filesystem = yield* FSUtil.Service
-    yield* Effect.promise(() => Bun.write(path.join(tmp.path, "secret.svg"), svg))
     yield* Effect.promise(() => Bun.write(path.join(tmp.path, "public/favicon.svg"), svg))
-    yield* Effect.promise(() => fs.mkdir(path.join(tmp.path, "AppIcon.icon/Assets"), { recursive: true }))
-    yield* Effect.promise(() =>
-      fs.symlink(path.join(tmp.path, "secret.svg"), path.join(tmp.path, "AppIcon.icon/Assets/escape.svg")),
-    )
+    const assets = path.join(tmp.path, "AppIcon.icon/Assets")
+    yield* Effect.promise(async () => {
+      const outside = path.join(tmp.path, "outside")
+      await Bun.write(path.join(outside, "escape.svg"), svg)
+      await fs.mkdir(path.dirname(assets), { recursive: true })
+      if (process.platform === "win32") return fs.symlink(outside, assets, "junction")
+      await fs.mkdir(assets)
+      await fs.symlink(path.join(outside, "escape.svg"), path.join(assets, "escape.svg"))
+    })
     yield* Effect.promise(() =>
       Bun.write(
         path.join(tmp.path, "AppIcon.icon/icon.json"),
@@ -356,7 +360,7 @@ it.live("Composer rejects asset symlink escaping the bundle and falls back on in
     )
 
     // Missing foreground layer must reject the entire bundle rather than returning only a background glow.
-    yield* Effect.promise(() => fs.rm(path.join(tmp.path, "AppIcon.icon/Assets/escape.svg")))
+    yield* Effect.promise(() => fs.rm(assets, { recursive: true }))
     yield* Effect.promise(() => Bun.write(path.join(tmp.path, "AppIcon.icon/Assets/glow.svg"), svg))
     yield* Effect.promise(() =>
       Bun.write(
