@@ -1,0 +1,6 @@
+{
+  "name": "hermes-rune",
+  "private": true,
+  "version": "1.0.0",
+  "exports": { "./gui-experimental": "./plugin.toml" }
+}
