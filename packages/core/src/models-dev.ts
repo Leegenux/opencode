@@ -1,4 +1,4 @@
-import { Cause, Clock, Context, Duration, Effect, Layer, Option, Result, Schedule, Schema, Semaphore } from "effect"
+import { Cause, Clock, Context, Deferred, Duration, Effect, Layer, Option, Result, Schedule, Schema, Semaphore } from "effect"
 import { HttpClient, HttpClientError, HttpClientRequest, HttpClientResponse } from "effect/http"
 import { ConfigProvider } from "@opencode/schema/config/provider"
 import { MaxTokensField, MediaInput } from "@opencode/schema/model-compatibility"
@@ -1151,7 +1151,8 @@ export const layer = (options?: Options) =>
                     Effect.flatMap((ok) => Effect.map(ok.text, (text) => ({ text, etag: ok.headers.etag }))),
                   ),
             ),
-            Effect.timeout("10 seconds"),
+            // Conditional polls have a cached catalog to serve during slow TLS handshakes.
+            Effect.timeout(etag ? "25 seconds" : "10 seconds"),
           )
         return yield* request(catalogPath).pipe(
           // A custom mirror may only serve the v1 catalog, which is converted when decoded.
@@ -1229,7 +1230,10 @@ export const layer = (options?: Options) =>
       const get = (speeds = false, promotions = false) =>
         cached.pipe(Effect.map((snapshots) => view(snapshots, speeds, promotions)))
 
+      let poll: Deferred.Deferred<null> | undefined
       const refresh: Interface["refresh"] = Effect.fn("ModelsDev.refresh")(function* (force = false) {
+        // Cancel only the network wait. Cache writes remain serialized under the permit.
+        if (force && poll) yield* Deferred.succeed(poll, null)
         yield* lock
           .withPermit(
             Effect.gen(function* () {
@@ -1242,7 +1246,14 @@ export const layer = (options?: Options) =>
               if (!force && stored && (yield* Clock.currentTimeMillis) - stored.updatedAt < Duration.toMillis(ttl))
                 return
               // Only revalidate with ETag when a digest backs the cached body, so a 304 can't preserve an empty cache.
-              const response = yield* fetchApi(!force && stored?.digest ? stored.etag : undefined)
+              const etag = !force && stored?.digest ? stored.etag : undefined
+              poll = etag ? Deferred.makeUnsafe<null>() : undefined
+              const response = yield* poll
+                ? Effect.raceFirst(fetchApi(etag), Deferred.await(poll)).pipe(
+                    Effect.ensuring(Effect.sync(() => { poll = undefined })),
+                  )
+                : fetchApi()
+              if (response === null) return
               const digest = response ? bodyDigest(response.text) : undefined
               // Skip invalidation and Refreshed for a byte-identical or 304 response.
               if (!force && stored && (!response || stored.digest === digest)) {
