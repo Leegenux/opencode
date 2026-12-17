@@ -315,7 +315,7 @@ describe("EnvSecret runtime integration", () => {
 
         // Cross-platform shell command using bun -e (works on POSIX & Windows)
         const started = yield* shell.create({
-          command: `bun -e 'const v=process.env.ELEVENLABS_API_KEY||""; console.log("len="+v.length+" raw="+v+" b64="+Buffer.from(v).toString("base64"))'`,
+          command: `bun -e "const v=process.env.ELEVENLABS_API_KEY||''; console.log('len='+v.length+' raw='+v+' b64='+Buffer.from(v).toString('base64'))"`,
         })
         const res = yield* shell.result(started)
         expect(res.capture?.output).toContain(`len=${secretValue.length}`)
@@ -492,7 +492,7 @@ describe("EnvSecret runtime integration", () => {
 
         // Shell does NOT receive the secret when flag is off.
         const started = yield* shell.create({
-          command: `bun -e 'console.log("present=" + Boolean(process.env.HIDDEN_SECRET_KEY))'`,
+          command: `bun -e "console.log('present=' + Boolean(process.env.HIDDEN_SECRET_KEY))"`,
         })
         const res = yield* shell.result(started)
         expect(res.capture?.output).toContain("present=false")
