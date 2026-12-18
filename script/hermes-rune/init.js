@@ -21,7 +21,8 @@ module.exports = plugin.defineWindow((ctx) => {
         const response = await server.RpcAsync("opencode-hermes-memory.panel", "open", {}, options)
         const body = response.json
         const url = (body?.output ?? body?.data?.output ?? body?.data)?.url
-        if (response.ok && typeof url === "string" && /^http:\/\/127\.0\.0\.1:\d{1,5}\/#([a-f0-9]{64})$/.test(url)) {
+        const match = typeof url === "string" && /^http:\/\/127\.0\.0\.1:([1-9]\d{0,4})\/#[a-f0-9]{64}$/.exec(url)
+        if (response.ok && match && Number(match[1]) <= 65535) {
           system.OpenExternal(url)
           return
         }
