@@ -620,7 +620,7 @@ impl Transcript {
                 let phase = is_text
                     .then(|| super::TextPhase::parse(&d["native"]["phase"]))
                     .flatten();
-                self.apply_part_started_hot(&mid, is_text, ordinal, phase, now)
+                self.apply_part_started_hot(&mid, is_text, ordinal, phase, d["eventCreated"].as_i64().unwrap_or(now))
             }
             "session.text.delta" | "session.reasoning.delta" => {
                 let delta = d["delta"].as_str().unwrap_or("");
@@ -632,9 +632,11 @@ impl Transcript {
                 let phase = want_text
                     .then(|| super::TextPhase::parse(&d["native"]["phase"]))
                     .flatten();
-                self.apply_part_ended_hot(&mid, want_text, ordinal, full, phase, now)
+                self.apply_part_ended_hot(&mid, want_text, ordinal, full, phase, d["eventCreated"].as_i64().unwrap_or(now))
             }
-            "session.tool.input.started" | "session.tool.called" => self.apply_tool_started_or_called(&mid, ty, d, now),
+            "session.tool.input.started" | "session.tool.called" => {
+                self.apply_tool_started_or_called(&mid, ty, d, d["eventCreated"].as_i64().unwrap_or(now))
+            }
             "session.tool.progress" => self.apply_tool_progress_value(&mid, d),
             "session.tool.success" | "session.tool.failed" => self.apply_tool_finished_value(&mid, ty, d),
             "session.step.ended" | "session.step.failed" => {
