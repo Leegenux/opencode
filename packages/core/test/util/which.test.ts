@@ -1,4 +1,5 @@
 import { describe, expect, test } from "bun:test"
+import { lstatSync } from "fs"
 import fs from "fs/promises"
 import path from "path"
 import { which } from "@opencode/core/util/which"
@@ -6,6 +7,19 @@ import { appExecutionAlias } from "../fixture/app-execution-alias"
 import { tmpdir } from "../fixture/tmpdir"
 
 const alias = appExecutionAlias()
+
+// A protected app installation can put a directory on PATH that Windows refuses to traverse.
+const blocked =
+  alias &&
+  process.env.PATH?.split(path.delimiter).find((dir) => {
+    if (!dir) return false
+    try {
+      lstatSync(path.join(dir, alias.name), { throwIfNoEntry: false })
+      return false
+    } catch (error) {
+      return error instanceof Error && "code" in error && ["EUNKNOWN", "EACCES", "EPERM"].includes(String(error.code))
+    }
+  })
 
 async function cmd(dir: string, name: string, exec = true) {
   const ext = process.platform === "win32" ? ".cmd" : ""
@@ -84,6 +98,12 @@ describe("util.which", () => {
   // Skipped where no Microsoft Store app is installed for the user; see the fixture.
   test.skipIf(!alias)("finds a Microsoft Store app execution alias on windows", () => {
     same(which(path.parse(alias!.name).name, env(alias!.dir)), alias!.file)
+  })
+
+  test.skipIf(!alias || !blocked)("skips inaccessible PATH entries when looking for Windows app aliases", () => {
+    const name = path.parse(alias!.name).name
+    expect(which(name, env(blocked!))).toBeNull()
+    same(which(name, env([blocked, alias!.dir].join(path.delimiter))), alias!.file)
   })
 
   test("uses Windows Path casing fallback", async () => {

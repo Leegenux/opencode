@@ -32,6 +32,15 @@ function appExecutionAlias(cmd: string, search: string | undefined) {
       .split(path.win32.delimiter)
       .filter(Boolean)
       .map((dir) => path.win32.join(dir.replace(/^"(.*)"$/, "$1"), name))
-      .find(isAppExecutionAlias) ?? null
+      .find((file) => {
+        try {
+          return isAppExecutionAlias(file)
+        } catch (error) {
+          // Bun can report EUNKNOWN for a protected directory on the Windows PATH.
+          const code = error instanceof Error && "code" in error && error.code
+          if (code === "EUNKNOWN" || code === "EACCES" || code === "EPERM") return false
+          throw error
+        }
+      }) ?? null
   )
 }
