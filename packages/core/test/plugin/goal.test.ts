@@ -1431,6 +1431,21 @@ describe("goal plugin", () => {
         yield* sessions.wait(sessionID)
         expect(yield* goal(sessionID)).toMatchObject({ id: original!.id, status: "active", rounds: 1 })
         expect((yield* sessions.context(sessionID)).some((message) => message.type === "compaction")).toBe(false)
+        const path = join(session.location.directory, "approval.txt")
+        const quote = "Finance must approve the current invoice before it can be paid."
+        yield* Effect.promise(() => Bun.write(path, quote))
+        const verdicts = reviewer(
+          JSON.stringify({ verdict: "blocked", reason: quote, blocker: { source: "tool", quote } }),
+        )
+        yield* serve((request) => {
+          if (isReview(request)) return verdicts.respond(request)
+          if (JSON.stringify(request.messages.at(-1)).includes(quote)) return TestLLM.text("Checked approval.", "work")
+          return TestLLM.toolCall("read-approval", "read", { path })
+        })
+        yield* sessions.prompt({ sessionID, text: "Check the approval file too." })
+        yield* sessions.wait(sessionID)
+        expect(yield* goal(sessionID)).toMatchObject({ status: "paused", reason: quote })
+        expect(verdicts.asked()).toBe(1)
       }),
     )
   }

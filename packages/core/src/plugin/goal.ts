@@ -347,11 +347,15 @@ export const Plugin = define({
       // Read the durable ordering even if compaction removed the kickoff from the model's context.
       const messages = yield* sessions.messages({
         sessionID,
-        type: "assistant",
         order: "asc",
         cursor: { id: goal.activationID, direction: "next" },
       })
-      const cited = citedTool(settledTools(messages), quote)
+      // A queued resume only starts a new evidence window once it actually enters history.
+      const resume = messages.findLastIndex(
+        (message) =>
+          message.type === "synthetic" && message.metadata?.goalID === goal.id && message.metadata.resume === true,
+      )
+      const cited = citedTool(settledTools(resume < 0 ? messages : messages.slice(resume + 1)), quote)
       if (cited) return { source: blocker.source, quote, messageID: cited.messageID }
     })
 
@@ -687,7 +691,6 @@ export const Plugin = define({
                 }
                 if (control === "resume") {
                   if (goal?.status !== "paused") return yield* Effect.fail(new Error("No paused goal to resume."))
-                  const activationID = SessionMessage.ID.create()
                   const { reason: _reason, ...active } = withoutReviewPause(goal)
                   const resumed: State = {
                     ...active,
@@ -696,15 +699,13 @@ export const Plugin = define({
                     rounds: 1,
                     stalls: 0,
                     boot: boot(),
-                    activationID,
                   }
                   const armed = { ...resumed, updatedAt: Math.max(yield* Clock.currentTimeMillis, goal.updatedAt + 1) }
                   yield* ctx.session.synthetic({
                     delivery: input.delivery,
                     sessionID: input.sessionID,
-                    id: activationID,
                     text: continuation(resumed, ["The user resumed the goal."]),
-                    metadata: { source: "goal", goalID: armed.id, goalRevision: armed.updatedAt },
+                    metadata: { source: "goal", goalID: armed.id, goalRevision: armed.updatedAt, resume: true },
                   })
                   return yield* write(input.sessionID, armed)
                 }
