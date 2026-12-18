@@ -146,8 +146,7 @@ pub(super) fn decorate(label: Option<Label>, p: &Pal, body: El) -> El {
         row.children.insert(0, stamp);
         return row;
     }
+    // Rune mirrors pinned children with the row in RTL.
     let edge = Some(-WIDTH - GAP);
-    let rtl = opencode_i18n::direction() == opencode_i18n::Direction::Rtl;
-    let (left, right) = if rtl { (None, edge) } else { (edge, None) };
-    body.child(stamp.w(WIDTH).pin(left, Some(0.0), right, None))
+    body.child(stamp.w(WIDTH).pin(edge, Some(0.0), None, None))
 }
