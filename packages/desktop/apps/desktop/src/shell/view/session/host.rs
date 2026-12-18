@@ -82,6 +82,9 @@ impl session_view::TimelineHost for App {
     fn reduced_motion(&self) -> bool {
         *self.appearance_state.reduced_motion
     }
+    fn show_timeline_timestamps(&self) -> bool {
+        self.settings.show_timeline_timestamps()
+    }
     fn smooth_timeline(&self) -> bool {
         self.settings.effective_smooth_timeline(session_view::TimelineHost::is_settled_software(self))
             && !*self.appearance_state.reduced_motion

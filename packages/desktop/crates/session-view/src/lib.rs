@@ -151,6 +151,7 @@ pub trait TimelineHost: Sized + 'static {
     fn reduced_motion(&self) -> bool {
         false
     }
+    fn show_timeline_timestamps(&self) -> bool { false }
     /// Animate a live delivery's Pending label in addition to its row geometry.
     fn smooth_timeline(&self) -> bool {
         false

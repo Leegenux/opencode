@@ -96,6 +96,7 @@ pub struct Settings {
     pub shared_side_panel: bool,
     /// Appearance › Smooth timeline motion (`smoothTimelineV2`, default true). Read [`Settings::smooth_timeline`].
     pub smooth_timeline: Option<bool>,
+    pub show_timeline_timestamps: bool,
     /// High-readability timeline (`readability`, default false): calibrated contrast, prose measure, and tuned typography.
     pub readability: Option<bool>,
     /// Experimental › Styled menus (`styledMenus`, macOS, default true): draw in-window `menu-v2`
@@ -216,6 +217,7 @@ impl Default for Settings {
             record_glitches: true,
             shared_side_panel: false,
             smooth_timeline: None,
+            show_timeline_timestamps: false,
             readability: None,
             styled_menus: None,
             snooze_tabs: None,
@@ -270,6 +272,7 @@ impl Settings {
             m.insert("backgroundNoticeShown".into(), json!(self.background_notice_shown));
             m.insert("disableLocalServer".into(), json!(self.disable_local_server));
             if let Some(on) = self.smooth_timeline { m.insert("smoothTimelineV2".into(), json!(on)); }
+            m.insert("showTimelineTimestamps".into(), json!(self.show_timeline_timestamps));
             if let Some(on) = self.readability { m.insert("readability".into(), json!(on)); }
             if let Some(on) = self.styled_menus { m.insert("styledMenus".into(), json!(on)); }
             if let Some(on) = self.snooze_tabs { m.insert("snoozeTabs".into(), json!(on)); }
@@ -366,6 +369,7 @@ impl Settings {
             record_glitches: v["developer"]["rewind"].as_bool().unwrap_or(true),
             shared_side_panel: v["sharedSidePanel"].as_bool().unwrap_or(false),
             smooth_timeline: v["smoothTimelineV2"].as_bool(),
+            show_timeline_timestamps: v["showTimelineTimestamps"].as_bool().unwrap_or(false),
             readability: v["readability"].as_bool(),
             styled_menus: v["styledMenus"].as_bool(),
             snooze_tabs: v["snoozeTabs"].as_bool(),

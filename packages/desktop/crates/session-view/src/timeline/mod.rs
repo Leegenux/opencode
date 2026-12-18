@@ -27,6 +27,7 @@ mod spec;
 mod stamp_cache;
 pub(crate) mod stream_prefix;
 pub mod tail;
+mod timestamp;
 mod tls;
 mod turn_cache;
 mod turn_of;
@@ -368,6 +369,7 @@ fn timeline_inner<S: TimelineHost>(
     let latest_copy = t.and_then(|t| parts::latest_copy_message(s, t));
     // Eager construction is the benchmark and regression-test reference.
     if eager && let Some(t) = t {
+        let stamps = timestamp::Placement::read(s, &scroll_key);
         let _marks = crate::recall::enter(std::rc::Rc::clone(&marks));
         let (vis_marks, vis_keys) = (std::rc::Rc::clone(&marks), std::rc::Rc::clone(&specs));
         stack = stack
@@ -383,7 +385,7 @@ fn timeline_inner<S: TimelineHost>(
                 if matches!(r.content, RowContent::Gap { .. }) {
                     el
                 } else {
-                    marks.row(&r.key, el)
+                    marks.row(&r.key, timestamp::decorate(stamps.label(t, r), p, el))
                 }
             }));
     } else if t.is_some() {
@@ -465,6 +467,7 @@ fn timeline_inner<S: TimelineHost>(
                             &env_row.focus_key,
                             highlighted,
                             &chrome::VirtualRowHooks {
+                                timestamp: env_row.layout.stamps.label(t, r),
                                 find_row_version: &|_| r.host_version(s, &t.session),
                                 stamp_lookup: &|find_ver| {
                                     stamp_cache::lookup(
@@ -559,7 +562,7 @@ fn timeline_inner<S: TimelineHost>(
                         env.row_ctx.fold_user,
                         env.row_ctx.wrap_code,
                         settling_row.as_deref(),
-                    )
+                    ).map(|h| h + env.layout.stamps.extra_height(t, r))
                 })
                 .flatten()
             });

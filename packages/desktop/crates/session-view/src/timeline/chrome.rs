@@ -473,6 +473,7 @@ pub(super) fn stream_growth_spec(
 }
 
 pub(super) struct VirtualRowHooks<'a> {
+    pub(super) timestamp: Option<super::timestamp::Label>,
     pub(super) find_row_version: &'a dyn Fn(&str) -> u64,
     pub(super) stamp_lookup: &'a dyn Fn(u64) -> Option<super::stamp_cache::CacheHit>,
     pub(super) hold_math: &'a dyn Fn(),
@@ -497,6 +498,7 @@ pub(super) fn build_virtual_row_in_transcript(
     hooks: &VirtualRowHooks<'_>,
 ) -> El {
     let make_shell = |shape: Option<u64>| super::row_build::RowShell {
+        timestamp: hooks.timestamp,
         highlighted,
         marks,
         shaped: shape.is_some(),

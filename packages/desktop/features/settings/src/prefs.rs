@@ -170,6 +170,10 @@ choice! {
 }
 
 impl crate::Settings {
+    pub fn show_timeline_timestamps(&self) -> bool {
+        self.show_timeline_timestamps
+    }
+
     /// Appearance › Smooth timeline (`smoothTimelineV2`): on by default unless turned off.
     pub fn smooth_timeline(&self) -> bool {
         self.smooth_timeline.unwrap_or(true)

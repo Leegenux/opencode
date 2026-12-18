@@ -42,6 +42,7 @@ use super::notice_hash::{notice_at, notice_memo_ver};
 /// Virtual-row root modifiers applied inside `rune::memo` so placeholders stay unmodified.
 #[derive(Clone, Copy)]
 pub(super) struct RowShell<'a> {
+    pub(super) timestamp: Option<super::timestamp::Label>,
     pub(super) highlighted: bool,
     pub(super) marks: &'a crate::recall::Marks,
     pub(super) shaped: bool,
@@ -75,6 +76,7 @@ impl RowSpec {
 
     pub(super) fn apply_shell(&self, p: &Pal, shell: Option<RowShell<'_>>, el: El) -> El {
         let Some(sh) = shell else { return el };
+        let el = super::timestamp::decorate(sh.timestamp, p, el);
         let el = if sh.highlighted { el.fill(p.accent.alpha(0.12)).radius(8.0) } else { el };
         sh.marks.attach_row(&self.key, el, sh.shaped).focus_return(sh.focus_key)
     }

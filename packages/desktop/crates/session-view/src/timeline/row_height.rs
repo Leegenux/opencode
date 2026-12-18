@@ -33,7 +33,12 @@ const USER_PAD_Y: f32 = 12.0;
 const USER_FOLDED_CAP: f32 = (crate::fold::SHOW as f32) * USER_LINE_H + 20.0;
 
 #[derive(Clone, Copy)]
-pub(super) struct LayoutInfo { pub(super) hash: u64, pub(super) widthless: u64, pub(super) col_w: Option<f32> }
+pub(super) struct LayoutInfo {
+    pub(super) hash: u64,
+    pub(super) widthless: u64,
+    pub(super) col_w: Option<f32>,
+    pub(super) stamps: super::timestamp::Placement,
+}
 
 /// Clamp to the reading column; narrower panes floor to 4 pt buckets, invalid widths to zero.
 fn col_bucket(r: [f32; 4]) -> u32 {
@@ -69,6 +74,7 @@ fn col_width_from_bucket(bucket: Option<u32>, max_w: f32) -> Option<f32> {
 }
 
 pub(super) fn layout<S: TimelineHost>(s: &S, p: &Pal, scroll_key: &str) -> LayoutInfo {
+    let stamps = super::timestamp::Placement::read(s, scroll_key);
     let (max_w, sides) = (crate::style::content_w(), crate::style::sides());
     // Both horizontal dividers publish the same fixed estimate width during a drag.
     // Keep the live rect available for release/cancel without tracking its changes.
@@ -80,11 +86,11 @@ pub(super) fn layout<S: TimelineHost>(s: &S, p: &Pal, scroll_key: &str) -> Layou
     (
         s.transcript_source_id(), crate::scroller::device_scale().to_bits(),
         p.generation, p.readable, opencode_ui::readability::stamp(), opencode_i18n::locale().id(),
-        s.timeline_detail(), [s.wrap_code_blocks(), s.timeline_tiles()],
+        s.timeline_detail(), [s.wrap_code_blocks(), s.timeline_tiles()], stamps,
     ).hash(&mut h);
     let widthless = h.finish();
     ([s.content_width().to_bits(), max_w.to_bits(), sides.to_bits()], held.is_some(), bucket).hash(&mut h);
-    LayoutInfo { hash: h.finish(), widthless, col_w: col_width_from_bucket(bucket, max_w) }
+    LayoutInfo { hash: h.finish(), widthless, col_w: col_width_from_bucket(bucket, max_w), stamps }
 }
 
 thread_local! {

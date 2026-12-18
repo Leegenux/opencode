@@ -478,6 +478,8 @@
   "rune.settings.experimental.row.sources.description": "Show the pages a reply searched or read.",
   "rune.settings.experimental.row.sources.title": "Sources",
   "rune.settings.experimental.row.smoothTimeline.description": "Ease pending and queued messages into place as they arrive.",
+  "rune.settings.appearance.row.timestamps.description": "Show the local date and time down to the second for messages and activity.",
+  "rune.settings.appearance.row.timestamps.title": "Show timeline timestamps",
   "rune.settings.experimental.row.smoothTimeline.title": "Smooth timeline",
   "rune.settings.experimental.row.styledMenus.description": "Draw menus and context menus in the app's theme instead of native macOS menus.",
   "rune.settings.experimental.row.styledMenus.title": "Styled menus",
