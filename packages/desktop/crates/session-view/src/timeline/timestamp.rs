@@ -1,6 +1,6 @@
 //! Optional local wall-clock labels. Only materialized rows format their timestamps.
 use opencode_kit::model::{self, Message, Part, Transcript};
-use rune::{El, LocalTime, col, text};
+use rune::{El, LocalTime, text};
 
 use super::{RowContent, RowSpec, TurnRowKind};
 use crate::TimelineHost;
@@ -44,14 +44,37 @@ impl Placement {
         if self == Self::Off {
             return None;
         }
+        // Tables that bleed outside the reading column can use both margins.
+        let placement = if self == Self::Gutter
+            && let RowContent::TurnText { message, part, .. } = &r.content
+            && opencode_ui::readability::table_width()
+                != opencode_ui::readability::TableWidth::Column
+            && let Some(Message::Assistant(a)) = t.messages.get(*message)
+            && let Some(Part::Text { text }) = a.parts.get(*part)
+            && super::row_height::text_scan_prose(
+                a.part_gen(*part),
+                t.text_append_proof(*message, *part),
+                text,
+                false,
+            )
+            .has(super::row_height::FLAG_PIPE)
+            && text.with_str(super::group_hash::may_have_table)
+        {
+            Self::Above
+        } else {
+            self
+        };
         Some(Label {
             ms: time(t, r).filter(|&ms| ms > 0)?,
-            placement: self,
+            placement,
         })
     }
 
     pub(super) fn extra_height(self, t: &Transcript, r: &RowSpec) -> f32 {
-        if self == Self::Above && self.label(t, r).is_some() {
+        if self
+            .label(t, r)
+            .is_some_and(|label| label.placement == Self::Above)
+        {
             HEIGHT
         } else {
             0.0
@@ -118,11 +141,10 @@ pub(super) fn decorate(label: Option<Label>, p: &Pal, body: El) -> El {
     .inert()
     .h(HEIGHT);
     if label.placement == Placement::Above {
-        return col()
-            .w_full()
-            .max_w(crate::style::content_w())
-            .child(stamp)
-            .child(body);
+        // The growth stack reads streaming, folding and settlement callbacks from this root.
+        let mut row = body;
+        row.children.insert(0, stamp);
+        return row;
     }
     let edge = Some(-WIDTH - GAP);
     let rtl = opencode_i18n::direction() == opencode_i18n::Direction::Rtl;

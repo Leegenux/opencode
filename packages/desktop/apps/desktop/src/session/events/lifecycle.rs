@@ -22,7 +22,7 @@ impl App {
         keep_data: bool,
     ) -> Heard {
         let ty = lc.event_type();
-        let now = *self.now_ms;
+        let now = lc.event_created.unwrap_or(*self.now_ms);
         let is_running = rune::Tracked::untracked(&self.running).contains(&lc.session_id);
         let is_text = lc.kind.is_text();
         let is_ended = lc.kind.is_ended();

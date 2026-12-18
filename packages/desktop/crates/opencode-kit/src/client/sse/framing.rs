@@ -374,6 +374,7 @@ pub(in crate::client) struct BorrowedToolProgress<'a> {
 /// Zero-DOM borrowed representation of a standard `session.{text,reasoning}.{started,ended}`
 /// SSE frame keeping optional `native` as a raw JSON slice without building a `Value` DOM.
 pub(in crate::client) struct BorrowedPartLifecycle<'a> {
+    pub event_created: Option<i64>,
     pub kind: PartLifecycleKind,
     pub location: Option<BorrowedLocation<'a>>,
     pub session_id: Cow<'a, str>,
@@ -397,6 +398,7 @@ pub(in crate::client) struct BorrowedUsageUpdated<'a> {
 /// `input`, `metadata`, `content`, and `error` as raw JSON slices for worker-side `wire_scan`
 /// + `ColdStr` compression.
 pub(in crate::client) struct BorrowedToolEvent<'a> {
+    pub event_created: Option<i64>,
     pub kind: ToolEventKind,
     pub location: Option<BorrowedLocation<'a>>,
     pub session_id: Cow<'a, str>,

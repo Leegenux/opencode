@@ -390,6 +390,7 @@ fn prepare_part_lifecycle(
         (None, lc.text.is_some())
     };
     Incoming::PartLifecycle(StreamPartLifecycle {
+        event_created: lc.event_created,
         kind: lc.kind,
         session_id: lc.session_id.into_owned(),
         assistant_message_id: lc.assistant_message_id.into_owned(),
@@ -609,6 +610,7 @@ fn prepare_tool_event(
     };
     Incoming::ToolEvent(Arc::new(PreparedToolEvent {
         kind: te.kind,
+        event_created: te.event_created,
         session_id: te.session_id.into_owned(),
         assistant_message_id: te.assistant_message_id.into_owned(),
         id: te.id.into_owned(),
