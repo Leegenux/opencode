@@ -575,7 +575,7 @@ impl App {
         keep_tool_event_data: bool,
     ) -> Heard {
         let ty = ev.event_type();
-        let now = *self.now_ms;
+        let now = ev.event_created.unwrap_or(*self.now_ms);
         let is_running = rune::Tracked::untracked(&self.running).contains(&ev.session_id);
         let (transcript, child_summary) = self
             .transcript_edits

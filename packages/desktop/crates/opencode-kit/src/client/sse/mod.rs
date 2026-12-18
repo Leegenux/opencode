@@ -367,6 +367,7 @@ fn prepare_part_lifecycle(lc: BorrowedPartLifecycle<'_>) -> Incoming {
         None => (None, None),
     };
     Incoming::PartLifecycle(StreamPartLifecycle {
+        event_created: lc.event_created,
         kind: lc.kind,
         session_id: lc.session_id.into_owned(),
         assistant_message_id: lc.assistant_message_id.into_owned(),
@@ -434,6 +435,7 @@ fn prepare_tool_event(te: BorrowedToolEvent<'_>, tool_names: &mut ToolNameCache)
     };
     let clean_raw = crate::json::sanitize_str(te.raw_data);
     Incoming::ToolEvent(Arc::new(PreparedToolEvent {
+        event_created: te.event_created,
         session_id: te.session_id.into_owned(),
         assistant_message_id: te.assistant_message_id.into_owned(),
         id: te.id.into_owned(),

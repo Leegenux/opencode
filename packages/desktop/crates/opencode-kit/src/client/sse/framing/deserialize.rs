@@ -349,6 +349,7 @@ impl<'de> Deserialize<'de> for BorrowedEvent<'de> {
                             _ => unreachable!(),
                         };
                         Ok(BorrowedEvent::PartLifecycle(BorrowedPartLifecycle {
+                            event_created: created.and_then(|c| c.0),
                             kind: lifecycle_kind,
                             location,
                             session_id,
@@ -499,6 +500,7 @@ impl<'de> Deserialize<'de> for BorrowedEvent<'de> {
                             return Err(de::Error::custom("missing data"));
                         };
                         Ok(BorrowedEvent::ToolEvent(BorrowedToolEvent {
+                            event_created: created.and_then(|c| c.0),
                             kind: tool_kind,
                             location,
                             session_id,

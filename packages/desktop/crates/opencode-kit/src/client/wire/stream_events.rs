@@ -196,6 +196,7 @@ impl PartLifecycleKind {
 /// lossless `to_value()` materialization.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct StreamPartLifecycle {
+    pub event_created: Option<i64>,
     pub kind: PartLifecycleKind,
     pub session_id: String,
     pub assistant_message_id: String,
@@ -336,6 +337,7 @@ impl StreamUsageUpdated {
 /// pre-compressed `ColdStr` fields, and parsed `Vec<Attachment>` so the UI thread installs
 /// `ToolPayload` in O(1) without `Value` DOMs or UI-thread compression.
 pub struct PreparedToolEvent {
+    pub event_created: Option<i64>,
     pub session_id: String,
     pub assistant_message_id: String,
     pub id: String,
