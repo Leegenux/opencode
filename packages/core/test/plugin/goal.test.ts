@@ -703,6 +703,37 @@ describe("goal plugin", () => {
       }),
     )
 
+  it.live("accepts tool evidence after resuming a saved goal without an activation ID", () =>
+    Effect.gen(function* () {
+      const session = yield* project()
+      const sessions = yield* Session.Service
+      const path = join(session.location.directory, "approval.txt")
+      const quote = "Finance must approve the current invoice before it can be paid."
+      yield* Effect.promise(() => Bun.write(path, quote))
+      yield* setGoal(session.id, {
+        id: "existing-goal",
+        objective: "Pay the vendor invoice",
+        status: "paused",
+        rounds: 1,
+        maxRounds: 50,
+        boot: "previous-process",
+        updatedAt: 10,
+      })
+      const verdicts = reviewer(
+        JSON.stringify({ verdict: "blocked", reason: quote, blocker: { source: "tool", quote } }),
+      )
+      yield* serve((request) => {
+        if (isReview(request)) return verdicts.respond(request)
+        if (JSON.stringify(request.messages.at(-1)).includes(quote)) return TestLLM.text("Checked approval.", "work")
+        return TestLLM.toolCall("read-approval", "read", { path })
+      })
+      yield* sessions.command({ sessionID: session.id, command: "goal", text: "resume" })
+      yield* sessions.wait(session.id)
+      expect(yield* goal(session.id)).toMatchObject({ status: "paused", reason: quote })
+      expect(verdicts.asked()).toBe(1)
+    }),
+  )
+
   it.live("uses a blocker from current tool output after rejecting a blocker from before resume", () =>
     Effect.gen(function* () {
       const session = yield* project()
