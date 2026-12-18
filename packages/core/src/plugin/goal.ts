@@ -342,19 +342,19 @@ export const Plugin = define({
           return { source: blocker.source, quote }
         return
       }
-      if (!goal.activationID) return
-
       // Read the durable ordering even if compaction removed the kickoff from the model's context.
       const messages = yield* sessions.messages({
         sessionID,
         order: "asc",
-        cursor: { id: goal.activationID, direction: "next" },
+        cursor: goal.activationID ? { id: goal.activationID, direction: "next" } : undefined,
       })
       // A queued resume only starts a new evidence window once it actually enters history.
       const resume = messages.findLastIndex(
         (message) =>
           message.type === "synthetic" && message.metadata?.goalID === goal.id && message.metadata.resume === true,
       )
+      // Older saved goals have no activation ID. Only a delivered resume can establish their boundary.
+      if (resume < 0 && !goal.activationID) return
       const cited = citedTool(settledTools(resume < 0 ? messages : messages.slice(resume + 1)), quote)
       if (cited) return { source: blocker.source, quote, messageID: cited.messageID }
     })
