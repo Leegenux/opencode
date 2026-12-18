@@ -336,7 +336,7 @@ pub(super) fn hash_content_ver(tag: u8, ver: impl Hash) -> u64 {
 
 #[inline]
 pub(super) fn combine_shell_ver(ver_hash: u64, shell: Option<RowShell<'_>>) -> u64 {
-    let sv = shell.map(|sh| (sh.highlighted, sh.shaped, sh.mark_id, sh.focus_key));
+    let sv = shell.map(|sh| (sh.highlighted, sh.shaped, sh.mark_id, sh.focus_key, sh.timestamp));
     let mut h = DefaultHasher::new();
     (ver_hash, sv).hash(&mut h);
     h.finish()

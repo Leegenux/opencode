@@ -13,6 +13,8 @@ use opencode_kit::model::md_scan::{
 };
 use crate::{TimelineHost, palette::Pal};
 use super::RowSpec;
+use std::hash::{Hash, Hasher};
+use std::collections::hash_map::DefaultHasher;
 
 pub(super) use text_scan::{
     FLAG_DISPLAY_MATH, FLAG_FENCE, FLAG_IMG, FLAG_INDENT_FENCE, FLAG_LINK, FLAG_MATH, FLAG_MERMAID, FLAG_PIPE,
@@ -35,7 +37,12 @@ const USER_PAD_Y: f32 = 12.0;
 const USER_FOLDED_CAP: f32 = (crate::fold::SHOW as f32) * USER_LINE_H + 20.0;
 
 #[derive(Clone, Copy)]
-pub(super) struct LayoutInfo { pub(super) hash: u64, pub(super) widthless: u64, pub(super) col_w: Option<f32> }
+pub(super) struct LayoutInfo {
+    pub(super) hash: u64,
+    pub(super) widthless: u64,
+    pub(super) col_w: Option<f32>,
+    pub(super) stamps: super::timestamp::Placement,
+}
 
 /// Layout key published by `panels::view::resize_handle` while a horizontal divider drag or
 /// sidebar/side-region width spring is in flight.
@@ -85,7 +92,16 @@ pub(super) fn files_col_bucket<S: TimelineHost>(s: &S) -> Option<u32> {
 
 #[inline]
 pub(super) fn layout<S: TimelineHost>(s: &S, p: &Pal, scroll_key: &str) -> LayoutInfo {
-    inner::layout(s, p, scroll_key)
+    let base = inner::layout(s, p, scroll_key);
+    let stamps = super::timestamp::Placement::read(s, scroll_key);
+    let mut hash = DefaultHasher::new();
+    base.hash.hash(&mut hash);
+    stamps.hash(&mut hash);
+    LayoutInfo {
+        hash: hash.finish(),
+        stamps,
+        ..base
+    }
 }
 
 thread_local! {

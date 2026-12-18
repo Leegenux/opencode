@@ -27,6 +27,7 @@ mod spec;
 mod stamp_cache;
 pub(crate) mod stream_prefix;
 pub mod tail;
+mod timestamp;
 mod tls;
 mod turn_cache;
 mod turn_of;
@@ -311,6 +312,7 @@ fn build_transcript_row<S: TimelineHost>(
         focus_key,
         highlighted,
         &chrome::VirtualRowHooks {
+            timestamp: layout.stamps.label(t, r),
             find_row_version: &|_| r.host_version(s, &t.session),
             stamp_lookup: &|find_ver| stamp_cache::lookup(s, t, r, specs, row_ctx, find_ver),
             hold_math: &|| {
@@ -429,6 +431,7 @@ fn timeline_inner<S: TimelineHost>(
     let latest_copy = t.and_then(|t| parts::latest_copy_message(s, t));
     // Eager construction is the benchmark/test reference.
     if eager && let Some(t) = t {
+        let stamps = timestamp::Placement::read(s, &scroll_key);
         let _marks = crate::recall::enter(std::rc::Rc::clone(&marks));
         let (vis_marks, vis_keys, vis_id) = (
             std::rc::Rc::clone(&marks),
@@ -447,7 +450,7 @@ fn timeline_inner<S: TimelineHost>(
                 if matches!(r.content, RowContent::Gap { .. }) {
                     el
                 } else {
-                    marks.row(&r.key, el)
+                    marks.row(&r.key, timestamp::decorate(stamps.label(t, r), p, el))
                 }
             }));
     } else if t.is_some() {
@@ -605,6 +608,13 @@ fn timeline_inner<S: TimelineHost>(
                 if let Some(ev) = estimates_ver {
                     stack = stack.virtual_row_estimates_version(ev);
                 }
+                    .map(|h| h + env.layout.stamps.extra_height(t, r))
+                })
+                .flatten()
+            });
+            if let Some(ev) = estimates_ver {
+                stack = stack.virtual_row_estimates_version(ev);
+            }
             }
         }
     }

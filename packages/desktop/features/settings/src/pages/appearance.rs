@@ -234,7 +234,17 @@ const SMOOTH_TIMELINE: PreferenceRow = PreferenceRow::switch(
 .read_host(|host| host.settings().effective_smooth_timeline(host.is_settled_software()))
 .keywords("motion animation pending working queue steer tray delivery");
 
-pub(crate) const PREFERENCES: &[PreferenceRow] = &[COLOR_SCHEME, REDUCE_MOTION, SMOOTH_TIMELINE];
+const TIMESTAMPS: PreferenceRow = PreferenceRow::switch(
+    PreferencePage::Appearance,
+    PreferenceKey::new("settings-timeline-timestamps", "timeline-timestamps-switch"),
+    key!("rune.settings.appearance.row.timestamps.title"),
+    key!("rune.settings.appearance.row.timestamps.description"),
+    Settings::show_timeline_timestamps,
+    |x, on| x.show_timeline_timestamps = on,
+)
+.keywords("timeline timestamp message date time seconds");
+
+pub(crate) const PREFERENCES: &[PreferenceRow] = &[COLOR_SCHEME, REDUCE_MOTION, SMOOTH_TIMELINE, TIMESTAMPS];
 
 fn pick_text_renderer(s: &mut dyn SettingsHost, id: &str, _tx: &mut Tx) {
     s.set_text_renderer(TextRenderer::parse(Some(id)));
@@ -348,6 +358,7 @@ pub fn view<H: SettingsHost + PopupHost + 'static>(s: &H, p: &Pal) -> El {
         ),
         preferences::render_row(s, p, &REDUCE_MOTION),
         preferences::render_row(s, p, &SMOOTH_TIMELINE),
+        preferences::render_row(s, p, &TIMESTAMPS),
         (
             "settings-text-renderer",
             setting(
