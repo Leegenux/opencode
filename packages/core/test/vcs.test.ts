@@ -102,7 +102,9 @@ const provider = (input: Partial<VcsDefinition> = {}) =>
     ...input,
   }) satisfies VcsDefinition
 
-describe.concurrent("Vcs", () => {
+// On Windows, synchronous process creation can block the event loop for every concurrent Git test.
+const suite = process.platform === "win32" ? describe : describe.concurrent
+suite("Vcs", () => {
   it.live("routes initialization through the requested provider before a repository exists", () =>
     withTmp((directory) =>
       Effect.gen(function* () {
@@ -729,14 +731,22 @@ describe.concurrent("Vcs", () => {
             }
           }).pipe(provide(path.join(directory, scope), { git: true, worktree: directory }))
 
-        const root = yield* review(".", true)
+        const [root, folder, deep, { diff: wide }, noisy] = yield* Effect.all(
+          [
+            review(".", true),
+            review("research"),
+            review("research/deep"),
+            review("research/wide"),
+            review("research/noisy"),
+          ],
+          { concurrency: 3 },
+        )
         expect(root.diff.map((row) => row.file)).toEqual(["keep.txt", "research/"])
         expect(root.diff[1]).toMatchObject({ status: "added", additions: 0, deletions: 0 })
         // Callers that do not ask for folders, such as the TUI and plugins, still get every file.
         expect(root.all).toHaveLength(1 + 50 + 1 + 505 + 1)
         expect(root.status).toHaveLength(1 + 50 + 1 + 505 + 1)
 
-        const folder = yield* review("research")
         expect(folder.diff).toHaveLength(53)
         expect(folder.diff.find((row) => row.file === "research/7.md")).toMatchObject({
           status: "added",
@@ -749,17 +759,14 @@ describe.concurrent("Vcs", () => {
           "research/wide/",
         ])
         expect(folder.diff.some((row) => row.more)).toBeFalse()
-        expect((yield* review("research/deep")).diff.map((row) => row.file)).toEqual(["research/deep/inner.md"])
+        expect(deep.diff.map((row) => row.file)).toEqual(["research/deep/inner.md"])
 
-        const wide = (yield* review("research/wide")).diff
         expect(wide).toHaveLength(501)
         expect(wide.at(-2)?.file).toBe("research/wide/499.md")
         expect(wide.at(-1)).toMatchObject({ file: "research/wide/", more: true })
 
         // 505 ignored entries sort before the one that lists.
-        expect((yield* review("research/noisy")).diff.map((row) => [row.file, row.more])).toEqual([
-          ["research/noisy/z-important.ts", undefined],
-        ])
+        expect(noisy.diff.map((row) => [row.file, row.more])).toEqual([["research/noisy/z-important.ts", undefined]])
       }),
     ),
   )
