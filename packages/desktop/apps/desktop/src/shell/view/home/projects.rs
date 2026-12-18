@@ -25,11 +25,12 @@ fn add_project(s: &mut App, tx: &mut Tx) {
 pub(super) fn column(s: &App, p: &Pal, selected: Option<&model::Project>, wide: bool, page_h: f32) -> El {
     let used = s.used_projects();
     let server = crate::servers::runtime::active(s);
-    let failed = s.kernel.slots.get(&crate::projects::HOME_STATE).servers.iter().any(|v| v.key == *server && v.failed());
+    let servers = &s.kernel.slots.get(&crate::projects::HOME_STATE).servers;
+    let failed = servers.iter().any(|v| v.key == *server && v.failed());
     // `h-7 pl-1.5 pr-3`: Projects in muted 530, and, with one server, the large ghost-muted
     // folder-add button (disabled while it's down).
     let mut header = row().key("home-projects-header").w_full().h(28.0).pl(6.0).pr(12.0).center_y().child(text(t!("home.projects")).font(HOME_MED).color(p.muted)).child(spacer());
-    if s.kernel.slots.get(&crate::projects::HOME_STATE).servers.len() <= 1 {
+    if servers.len() <= 1 {
         let add = el().key("home-add-project").role("button").label_static(t!("home.project.add")).help(t!("home.project.add")).size(28.0, 28.0).radius(6.0).focus_inset(p).center();
         let add = if failed { add.opacity(0.5).disabled(true).hit().cursor(rune::Cursor::NotAllowed) } else { add.hover(p.hover).press(p.pressed).on_press(|s: &mut App, tx: &mut Tx| add_project(s, tx)) };
         header = header.child(add.child(icon(&ic::FOLDER_ADD_LEFT, 16.0).color(p.icon_muted)));
@@ -38,7 +39,11 @@ pub(super) fn column(s: &App, p: &Pal, selected: Option<&model::Project>, wide: 
     // while the rows overflow.
     let row_w = PROJECTS_W - 12.0 - if wide { session_view::scroller::gutter("home-projects-scroll") } else { 0.0 };
     let mut rows = col().key("home-projects-list").w_full().pr(12.0).gap(4.0);
-    if super::servers::grouped(s) {
+    let grouped = super::servers::grouped(s);
+    if !grouped && servers.len() == 1 {
+        rows = rows.child(all_projects_row(p, "home-all-projects", selected.is_none()).w(row_w));
+    }
+    if grouped {
         rows = rows.child(super::servers::groups(s, p, false, row_w));
     } else if used.is_empty() {
         // `HomeProjectEmpty`: Add project, disabled (60%) while the server is down (`view.tsx:619`).
@@ -93,6 +98,14 @@ pub(super) fn utility(p: &Pal, stacked: bool) -> El {
     }
     // `[&>button]:w-auto`: each as wide as its icon and label.
     row().w_full().gap(4.0).justify_between().child(automations).child(settings).child(help)
+}
+
+fn all_projects_row(p: &Pal, key: &str, active: bool) -> El {
+    let all = nav_row(p, key, &ic::FOLDER, t!("home.projects.all")).on_press(|s: &mut App, tx: &mut Tx| {
+        s.clear_home_project(tx);
+        super::picked(s, tx);
+    });
+    if active { all.fill(p.layer3) } else { all }
 }
 
 /// `HomeProjectNavButton`: 28 tall, `px-1.5 gap-2`, the normal (16 pt) icon in icon-muted, the
@@ -474,13 +487,7 @@ pub(crate) fn home_projects_popover(s: &App, p: &Pal) -> Option<[El; 2]> {
         let window_h = rune::memo::layout_with("window", |r| r[3]).unwrap_or(800.0);
         (None, scroll(viewport.max_h(0.6 * window_h - 12.0), super::servers::groups(s, p, true, row_w)), None)
     } else {
-        let mut all = nav_row(p, "hpm-all", &ic::FOLDER, t!("home.projects.all")).w_full().mb(4.0).on_press(|s: &mut App, tx: &mut Tx| {
-            s.clear_home_project(tx);
-            super::picked(s, tx);
-        });
-        if selected_dir.is_none() {
-            all = all.fill(p.layer3);
-        }
+        let all = all_projects_row(p, "hpm-all", selected_dir.is_none()).w_full().mb(4.0);
         let mut list = col().key("home-projects-options").w_full().gap(4.0);
         for proj in s.used_projects() {
             let active = selected_dir.as_deref() == Some(opencode_servers::home::same_directory_key(&proj.directory).as_str());
