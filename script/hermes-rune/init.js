@@ -17,14 +17,18 @@ module.exports = plugin.defineWindow((ctx) => {
     run: async () => {
       const session = sessions.Routed()
       const options = { server: "local", directory: session?.directory }
-      const response = await server.RpcAsync("opencode-hermes-memory.panel", "open", {}, options)
-      const body = response.json
-      const url = (body?.output ?? body?.data?.output ?? body?.data)?.url
-      if (!response.ok || typeof url !== "string" || !/^http:\/\/127\.0\.0\.1:\d{1,5}\/#([a-f0-9]{64})$/.test(url)) {
-        toast.Error("Hermes Memory", "The local panel is unavailable.")
-        return
+      try {
+        const response = await server.RpcAsync("opencode-hermes-memory.panel", "open", {}, options)
+        const body = response.json
+        const url = (body?.output ?? body?.data?.output ?? body?.data)?.url
+        if (response.ok && typeof url === "string" && /^http:\/\/127\.0\.0\.1:\d{1,5}\/#([a-f0-9]{64})$/.test(url)) {
+          system.OpenExternal(url)
+          return
+        }
+      } catch {
+        // The bridge can reject before returning a response. Never display a panel URL or RPC details.
       }
-      system.OpenExternal(url)
+      toast.Error("Hermes Memory", "The local panel is unavailable.")
     },
   })
 
