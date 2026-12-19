@@ -49,6 +49,17 @@ const snippets = files(join(out, "snippets"))
   .map(rel)
   .filter((f) => f.endsWith(".js"))
   .sort()
+// Rune 3e3d6b3 runs its compositionupdate fallback before Chromium mutates the
+// textarea. The empty diff resets the caret to the end. Give input the first
+// chance to consume the edit and keep Rune's generation check for late callbacks.
+// Apply before hashing so cached pages and the service worker use the same bridge.
+for (const snippet of snippets.filter((file) => /^snippets\/rune-[^/]+\/src\/platform\/web\/bridge\.js$/.test(file))) {
+  const path = join(out, snippet)
+  const source = readFileSync(path, "utf8")
+  const patched = source.replace(/(const gen = \+\+h\.compositionGen;\s*)queueMicrotask\(/, "$1setTimeout(")
+  if (patched !== source) writeFileSync(path, patched)
+}
+
 const pluginPacks = files(join(out, "plugins"))
   .map(rel)
   .filter((f) => f.endsWith(".psbcpack"))

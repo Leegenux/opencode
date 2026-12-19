@@ -100,9 +100,11 @@ pub(super) fn titlebar(s: &App, p: &Pal, cx: &mut Cx<App>) -> Option<El> {
     if !cfg!(any(target_os = "macos", target_arch = "wasm32")) {
         bar = bar.leading(crate::app_menu::button(s, p).motion(GLIDE));
     }
-    // A narrow window's row holds one trigger for the tabs' drawer, `px-2` (`titlebar.tsx:755`),
-    // and the titlebar items' row 6 after it (`gap-1.5`).
+    // Keep Home reachable when the narrow Web layout replaces the navigation strip with the drawer.
     if chrome.narrow {
+        if cfg!(target_arch = "wasm32") {
+            bar = bar.leading(home_button(s, p));
+        }
         let items = crate::plugin_host::titlebar_items(s, p);
         let trigger = narrow_tabs_trigger(s, p);
         let mut built = bar.trailing_padding(if items.is_some() { 8.0 } else { 8.0 + 6.0 }).tabs(trigger);
