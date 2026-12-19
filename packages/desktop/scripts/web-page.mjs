@@ -56,7 +56,16 @@ const snippets = files(join(out, "snippets"))
 for (const snippet of snippets.filter((file) => /^snippets\/rune-[^/]+\/src\/platform\/web\/bridge\.js$/.test(file))) {
   const path = join(out, snippet)
   const source = readFileSync(path, "utf8")
-  const patched = source.replace(/(const gen = \+\+h\.compositionGen;\s*)queueMicrotask\(/, "$1setTimeout(")
+  // Cancelling preedit restores the original value. A longest-prefix diff of
+  // identical strings otherwise places that empty edit at the end of the text.
+  const patched = source
+    .replace(/(const gen = \+\+h\.compositionGen;\s*)queueMicrotask\(/, "$1setTimeout(")
+    .replace(
+      "const edit = replacement(h.domValue, val, preedit ? h.composition : '', rawEnd);",
+      `const edit = preedit && !h.composition && val === h.domValue
+            ? { start: rawEnd, end: rawEnd, text: '' }
+            : replacement(h.domValue, val, preedit ? h.composition : '', rawEnd);`,
+    )
   if (patched !== source) writeFileSync(path, patched)
 }
 
