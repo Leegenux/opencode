@@ -22,12 +22,9 @@ import {
 import { Database } from "../database/database.js"
 import { Bus } from "../bus.js"
 import { KeyedMutex } from "../effect/keyed-mutex.js"
-<<<<<<< HEAD
 import { SessionDoorbell } from "./doorbell.js"
 import { NotFoundError } from "./error.js"
-=======
 import { GoalIntent } from "../plugin/goal/intent.js"
->>>>>>> b6547cf66a (feat(core): continue explicitly authorized session goals)
 import { SessionEvent } from "./event.js"
 import { SessionBlob } from "./blob.js"
 import { SessionMessage } from "./message.js"
@@ -196,22 +193,7 @@ export const make = Effect.fn("SessionInbox.make")(function* () {
     return existing
   })
 
-<<<<<<< HEAD
-  /**
-   * Admits pending work. `wake` rings the doorbell atomically with the admission; a reconciled
-   * duplicate never rings again, so replaying an outbox cannot revive a stopped Session.
-   */
-  const admit = Effect.fn("SessionInbox.admit")(function* <Type extends Item["type"]>(request: {
-    readonly id: SessionMessage.ID
-    readonly sessionID: SessionSchema.ID
-    readonly item: Item & { readonly type: Type }
-    readonly wake?: boolean
-  }) {
-=======
-  const admitUnlocked = Effect.fn("SessionInbox.admit")(function* <Type extends Item["type"]>(
-    request: Admission<Type>,
-  ) {
->>>>>>> b6547cf66a (feat(core): continue explicitly authorized session goals)
+  const admitUnlocked = Effect.fn("SessionInbox.admit")(function* <Type extends Item["type"]>(request: Admission<Type> & { readonly wake?: boolean }) {
     const existing = yield* reconcile({ ...request, type: request.item.type, delivery: request.item.delivery })
     if (existing !== undefined) return existing
     const admitted = yield* bus
@@ -249,23 +231,17 @@ export const make = Effect.fn("SessionInbox.make")(function* () {
     return admitted
   })
 
-<<<<<<< HEAD
-  /** Admits a compaction request, coalescing with a pending one. Every accepted request rings the doorbell. */
-=======
-  const admit = <Type extends Item["type"]>(request: Admission<Type>) => {
+  const admit = <Type extends Item["type"]>(request: Admission<Type> & { readonly wake?: boolean }) => {
     const effect = admitUnlocked<Type>(request)
     return request.item.type === "user" ? userAdmissions.withLock(request.sessionID)(effect) : effect
   }
 
-  // A goal verdict and a human prompt have one order even when they reach this boundary together.
   const withoutPendingInput =
     (sessionID: SessionSchema.ID) =>
     <A, E, R>(effect: Effect.Effect<A, E, R>) =>
       userAdmissions.withLock(sessionID)(
         has(db, sessionID, "input").pipe(Effect.flatMap((pending) => (pending ? Effect.succeed(undefined) : effect))),
-      )
-
->>>>>>> b6547cf66a (feat(core): continue explicitly authorized session goals)
+      )  /** Admits a compaction request, coalescing with a pending one. Every accepted request rings the doorbell. */
   const admitCompaction = Effect.fn("SessionInbox.admitCompaction")(function* (input: {
     readonly id: SessionMessage.ID
     readonly sessionID: SessionSchema.ID
