@@ -602,19 +602,13 @@ fn timeline_inner<S: TimelineHost>(
                             env.row_ctx.wrap_code,
                             settling_row.as_deref(),
                         )
+                        .map(|h| h + env.layout.stamps.extra_height(t, r))
                     })
                     .flatten()
                 });
                 if let Some(ev) = estimates_ver {
                     stack = stack.virtual_row_estimates_version(ev);
                 }
-                    .map(|h| h + env.layout.stamps.extra_height(t, r))
-                })
-                .flatten()
-            });
-            if let Some(ev) = estimates_ver {
-                stack = stack.virtual_row_estimates_version(ev);
-            }
             }
         }
     }

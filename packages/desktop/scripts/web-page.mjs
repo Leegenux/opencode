@@ -61,11 +61,14 @@ for (const snippet of snippets.filter((file) => /^snippets\/rune-[^/]+\/src\/pla
   const patched = source
     .replace(/(const gen = \+\+h\.compositionGen;\s*)queueMicrotask\(/, "$1setTimeout(")
     .replace(
-      "const edit = replacement(h.domValue, val, preedit ? h.composition : '', rawEnd);",
-      `const edit = preedit && !h.composition && val === h.domValue
+      /const edit = replacement\(\s*(h\.domValue, val, preedit \? h\.composition : '', rawEnd,[\s\S]*?)\n\s*\);/,
+      (_, args) => `const edit = preedit && !h.composition && val === h.domValue
             ? { start: rawEnd, end: rawEnd, text: '' }
-            : replacement(h.domValue, val, preedit ? h.composition : '', rawEnd);`,
+            : replacement(${args});`,
     )
+  if (!patched.includes("preedit && !h.composition && val === h.domValue")) {
+    throw new Error(`IME caret guard was not applied to ${snippet}`)
+  }
   if (patched !== source) writeFileSync(path, patched)
 }
 

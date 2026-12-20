@@ -239,6 +239,7 @@ pub(super) fn layout(s: &dyn Host, p: &Pal, scroll_key: &str) -> LayoutInfo {
         hash: h.finish(),
         widthless,
         col_w: col_width_from_bucket(bucket, max_w),
+        stamps: super::super::timestamp::Placement::Off,
     }
 }
 

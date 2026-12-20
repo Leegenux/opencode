@@ -103,7 +103,7 @@ pub(super) fn titlebar(s: &App, p: &Pal, cx: &mut Cx<App>) -> Option<El> {
     // Keep Home reachable when the narrow Web layout replaces the navigation strip with the drawer.
     if chrome.narrow {
         if cfg!(target_arch = "wasm32") {
-            bar = bar.leading(home_button(s, p));
+            bar = bar.leading(home_button(p, s.home_shown()));
         }
         let items = crate::plugin_host::titlebar_items(s, p);
         let trigger = narrow_tabs_trigger(s, p);
