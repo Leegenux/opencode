@@ -1604,7 +1604,7 @@ describe("SessionRunnerLLM", () => {
     yield* s.admit("Already submitted")
     const notice = { sessionID, id: SessionMessage.ID.create(), text: "Memory updated after submission" }
     yield* s.session.appendSynthetic(notice)
-    yield* s.llm.push(TestLLM.stop())
+    yield* s.llm.push(TestLLM.text("Finished", "notice-deferred-finished"))
     yield* s.resume
     expect(s.requests.map(userTexts)).toEqual([["Already submitted"]])
 
@@ -1627,7 +1627,10 @@ describe("SessionRunnerLLM", () => {
   })
   scenario("keeps an appended notice out of the active turn and its tool continuation", function* (s) {
     yield* s.admit("Start work")
-    yield* s.llm.push(TestLLM.toolCall("call-echo", "echo", { text: "working" }), TestLLM.stop())
+    yield* s.llm.push(
+      TestLLM.toolCall("call-echo", "echo", { text: "working" }),
+      TestLLM.text("Finished", "notice-active-finished"),
+    )
     const firstStream = yield* s.llm.gate()
     const running = yield* s.resume.pipe(Effect.forkChild({ startImmediately: true }))
     yield* firstStream.started
